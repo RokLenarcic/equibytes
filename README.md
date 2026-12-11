@@ -49,15 +49,10 @@ produce identical byte representations—for example, `[1 2]` and `'(1 2)`,
 
 ## Notes & Caveats
 
-- **Cross-JDK floating-point stability (JDK 11–18 vs. JDK 19+):** Finite `Float`
-  and `Double` values outside exact integers ($|d| \le 2^{53}$) are canonicalized
-  via `Double.toString(d)` before reduction to a rational $p/q$. In JDK 19
-  ([JDK-4511638](https://bugs.openjdk.org/browse/JDK-4511638)), OpenJDK replaced
-  its legacy decimal formatter with the Schubfach algorithm, which changes
-  `Double.toString(d)` for certain values (for example, `1e23` formats as
-  `"9.999999999999999E22"` on JDK 11–18 vs. `"1.0E23"` on JDK 19+). If you need
-  byte-for-byte identical hashes for floating-point values across machines, run
-  all processes on JDK 19+ (or all on JDK 11–18).
+- **Cross-JDK floating-point stability:** Finite `Float` and `Double` values are
+  canonicalized via a built-in Schubfach (shortest round-trip decimal) encoder
+  matching JDK 19+ (`Double.toString` / JDK-4511638) before reduction to a
+  rational $p/q$, so canonical bytes are identical across JDK 11+ JVMs.
 - **Custom encoders:** Custom `:encoders` are intended for domain types
   (`deftype`s, Java classes, user interfaces, custom `Map$Entry` subtypes, etc.).
   Registering encoders for primitives, arrays, `IMeta` types, dates, built-in

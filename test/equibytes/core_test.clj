@@ -150,7 +150,42 @@
     (is (all-distinct?
           [##-Inf Long/MIN_VALUE -129 -128 -1 -1/2 0 1/3 0.3333333333333333
            (float 0.1) (double 0.1) (+ 0.1 0.2) 0.3M 1 127 128
-           9007199254740992 9007199254740993 Long/MAX_VALUE ##Inf ##NaN]))))
+           9007199254740992 9007199254740993 Long/MAX_VALUE ##Inf ##NaN])))
+
+  (testing "Schubfach double canonicalization matches BigDecimal/valueOf across boundaries and random IEEE-754 doubles"
+    (let [rng (Random. 2026)
+          boundaries (concat
+                       [0.1 0.2 0.3 (+ 0.1 0.2) 0.5 -0.5 0.25 0.125 0.0625 19.99 1e23
+                        Double/MIN_VALUE (Double/longBitsToDouble 2) (Double/longBitsToDouble 3)
+                        Double/MIN_NORMAL Double/MAX_VALUE
+                        (Math/nextDown Double/MIN_NORMAL) (Math/nextUp Double/MIN_NORMAL)
+                        (Math/nextDown 1.0) (Math/nextUp 1.0)
+                        (Math/nextDown 1e23) (Math/nextUp 1e23)
+                        9007199254740992.0 9007199254740994.0 36028797018963968.0
+                        -2.109808898695963E16 (double (float 0.1)) (double Float/MIN_VALUE)]
+                       (for [e (range -323 309)
+                             :let [p (Double/parseDouble (str "1e" e))]
+                             :when (and (Double/isFinite p) (not= p 0.0))
+                             d [(Math/nextDown p) p (Math/nextUp p)]
+                             :when (and (Double/isFinite d) (not= d 0.0))]
+                         d)
+                       (for [e (range -1074 1024)
+                             :let [p (Math/scalb 1.0 e)]
+                             d [(Math/nextDown p) p (Math/nextUp p)]
+                             :when (and (Double/isFinite d) (not= d 0.0))]
+                         d))
+          randoms (loop [i 0 acc (transient [])]
+                    (if (< i 50000)
+                      (let [d (Double/longBitsToDouble (.nextLong rng))]
+                        (recur (inc i)
+                               (if (and (Double/isFinite d) (not= d 0.0))
+                                 (conj! acc d)
+                                 acc)))
+                      (persistent! acc)))
+          mismatches (filterv (fn [^double d]
+                                (not (bytes= d (BigDecimal/valueOf d))))
+                              (concat boundaries randoms))]
+      (is (empty? mismatches) (str "First mismatches: " (take 5 mismatches))))))
 
 (deftest sequential-collections-test
   (testing "equal sequential collections serialize identically"

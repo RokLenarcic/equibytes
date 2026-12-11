@@ -122,6 +122,7 @@ public final class CanonicalSerializer {
     private static final int MAX_NESTING_DEPTH = 1024;
     private static final int MAX_RETAINED_ROOT = 65_536;
     private static final int MAX_RETAINED_SCRATCH = 65_536;
+    private static final int MAX_RETAINED_SLOTS = 4096;
     private static final ThreadLocal<CanonicalSerializer> PARKED = new ThreadLocal<>();
 
     private static final ClassValue<byte[]> RECORD_HEADER = new ClassValue<>() {
@@ -239,7 +240,7 @@ public final class CanonicalSerializer {
     private final ByteBuf rootBuf = new ByteBuf(512);
     private SerializerOptions options;
     private boolean includeMeta;
-    private ByteBuf[] scratchBufs;
+    private SortFrame[] sortFrames;
     private int depth = 0;
     private int nestingDepth = 0;
     private IdentityHashMap<Class<?>, SerializerOptions.ResolvedHandler> ephemeralCache;
@@ -265,16 +266,14 @@ public final class CanonicalSerializer {
         ser.ephemeralCache = null;
         ser.nestingDepth = 0;
         if (ser.depth != 0) {
+            int active = ser.depth;
             ser.depth = 0;
-            ByteBuf[] bufs = ser.scratchBufs;
-            if (bufs != null) {
-                for (int i = 0; i < bufs.length; i++) {
-                    ByteBuf b = bufs[i];
-                    if (b != null) {
-                        b.reset();
-                        if (b.data.length > MAX_RETAINED_SCRATCH) {
-                            bufs[i] = null;
-                        }
+            SortFrame[] frames = ser.sortFrames;
+            if (frames != null) {
+                for (int i = 0; i < active; i++) {
+                    SortFrame f = frames[i];
+                    if (f != null) {
+                        f.resetAndTrim();
                     }
                 }
             }
@@ -331,28 +330,27 @@ public final class CanonicalSerializer {
         }
     }
 
-    private ByteBuf acquireScratch() {
-        if (scratchBufs == null) {
-            scratchBufs = new ByteBuf[4];
-        } else if (depth >= scratchBufs.length) {
-            scratchBufs = Arrays.copyOf(scratchBufs, scratchBufs.length << 1);
+    private SortFrame acquireFrame(int minSize, boolean needVals) {
+        if (sortFrames == null) {
+            sortFrames = new SortFrame[4];
+        } else if (depth >= sortFrames.length) {
+            sortFrames = Arrays.copyOf(sortFrames, sortFrames.length << 1);
         }
-        ByteBuf buf = scratchBufs[depth];
-        if (buf == null) {
-            buf = new ByteBuf(128);
-            scratchBufs[depth] = buf;
-        } else {
-            buf.reset();
+        SortFrame frame = sortFrames[depth];
+        if (frame == null) {
+            frame = new SortFrame();
+            sortFrames[depth] = frame;
         }
+        frame.prepare(minSize, needVals);
         depth++;
-        return buf;
+        return frame;
     }
 
-    private void releaseScratch() {
+    private void releaseFrame() {
         depth--;
-        ByteBuf buf = scratchBufs[depth];
-        if (buf != null && buf.data.length > MAX_RETAINED_SCRATCH) {
-            scratchBufs[depth] = null;
+        SortFrame frame = sortFrames[depth];
+        if (frame != null) {
+            frame.resetAndTrim();
         }
     }
 
@@ -751,22 +749,23 @@ public final class CanonicalSerializer {
             }
             return;
         }
-        ByteBuf scratch = acquireScratch();
+        SortFrame frame = acquireFrame(size, false);
         try {
-            long[] slices = new long[size];
+            ByteBuf scratch = frame.scratch;
+            long[] slices = frame.slices;
             int count = 0;
             for (Object elem : set) {
                 int start = scratch.pos;
                 writeValue(elem, scratch);
                 int end = scratch.pos;
                 if (count == slices.length) {
-                    slices = Arrays.copyOf(slices, slices.length << 1);
+                    slices = frame.growSlices();
                 }
                 slices[count++] = packSlice(start, end);
             }
-            emitSortedSlices(scratch.data, slices, count, dest);
+            emitSortedSlices(frame, count, dest);
         } finally {
-            releaseScratch();
+            releaseFrame();
         }
     }
 
@@ -782,22 +781,23 @@ public final class CanonicalSerializer {
             }
             return;
         }
-        ByteBuf scratch = acquireScratch();
+        SortFrame frame = acquireFrame(size, false);
         try {
-            long[] slices = new long[size];
+            ByteBuf scratch = frame.scratch;
+            long[] slices = frame.slices;
             int count = 0;
             for (ISeq s = RT.seq(set); s != null; s = s.next()) {
                 int start = scratch.pos;
                 writeValue(s.first(), scratch);
                 int end = scratch.pos;
                 if (count == slices.length) {
-                    slices = Arrays.copyOf(slices, slices.length << 1);
+                    slices = frame.growSlices();
                 }
                 slices[count++] = packSlice(start, end);
             }
-            emitSortedSlices(scratch.data, slices, count, dest);
+            emitSortedSlices(frame, count, dest);
         } finally {
-            releaseScratch();
+            releaseFrame();
         }
     }
 
@@ -810,13 +810,12 @@ public final class CanonicalSerializer {
             ((IKVReduce) map).kvreduce(singleEntryWriter(), dest);
             return;
         }
-        ByteBuf scratch = acquireScratch();
+        SortFrame frame = acquireFrame(size, true);
         try {
-            MapKeyCollector collector = new MapKeyCollector(scratch, size);
-            ((IKVReduce) map).kvreduce(collector, null);
-            emitSortedMapEntries(scratch.data, collector.slices, collector.vals, collector.count, dest);
+            ((IKVReduce) map).kvreduce(frame.collector, null);
+            emitSortedMapEntries(frame, frame.count, dest);
         } finally {
-            releaseScratch();
+            releaseFrame();
         }
     }
 
@@ -834,27 +833,29 @@ public final class CanonicalSerializer {
             }
             return;
         }
-        ByteBuf scratch = acquireScratch();
+        SortFrame frame = acquireFrame(size, true);
         try {
-            long[] slices = new long[size];
-            Object[] vals = new Object[size];
+            ByteBuf scratch = frame.scratch;
+            long[] slices = frame.slices;
+            Object[] vals = frame.vals;
             int count = 0;
             for (Map.Entry<?, ?> e : map.entrySet()) {
                 int start = scratch.pos;
                 writeValue(e.getKey(), scratch);
                 int end = scratch.pos;
                 if (count == slices.length) {
-                    int nextLen = slices.length << 1;
-                    slices = Arrays.copyOf(slices, nextLen);
-                    vals = Arrays.copyOf(vals, nextLen);
+                    frame.growSlicesAndVals();
+                    slices = frame.slices;
+                    vals = frame.vals;
                 }
                 slices[count] = packSlice(start, end);
                 vals[count] = e.getValue();
                 count++;
+                frame.count = count;
             }
-            emitSortedMapEntries(scratch.data, slices, vals, count, dest);
+            emitSortedMapEntries(frame, count, dest);
         } finally {
-            releaseScratch();
+            releaseFrame();
         }
     }
 
@@ -872,10 +873,11 @@ public final class CanonicalSerializer {
             }
             return;
         }
-        ByteBuf scratch = acquireScratch();
+        SortFrame frame = acquireFrame(size, true);
         try {
-            long[] slices = new long[size];
-            Object[] vals = new Object[size];
+            ByteBuf scratch = frame.scratch;
+            long[] slices = frame.slices;
+            Object[] vals = frame.vals;
             int count = 0;
             for (ISeq s = RT.seq(map); s != null; s = s.next()) {
                 Map.Entry<?, ?> e = (Map.Entry<?, ?>) s.first();
@@ -883,17 +885,18 @@ public final class CanonicalSerializer {
                 writeValue(e.getKey(), scratch);
                 int end = scratch.pos;
                 if (count == slices.length) {
-                    int nextLen = slices.length << 1;
-                    slices = Arrays.copyOf(slices, nextLen);
-                    vals = Arrays.copyOf(vals, nextLen);
+                    frame.growSlicesAndVals();
+                    slices = frame.slices;
+                    vals = frame.vals;
                 }
                 slices[count] = packSlice(start, end);
                 vals[count] = e.getValue();
                 count++;
+                frame.count = count;
             }
-            emitSortedMapEntries(scratch.data, slices, vals, count, dest);
+            emitSortedMapEntries(frame, count, dest);
         } finally {
-            releaseScratch();
+            releaseFrame();
         }
     }
 
@@ -907,40 +910,109 @@ public final class CanonicalSerializer {
         }
     }
 
-    private final class MapKeyCollector extends AFn {
-        final ByteBuf scratch;
+    private final class SortFrame {
+        final ByteBuf scratch = new ByteBuf(128);
+        final MapKeyCollector collector = new MapKeyCollector(this);
         long[] slices;
         Object[] vals;
+        long[] auxSlices;
+        Object[] auxVals;
         int count;
 
-        MapKeyCollector(ByteBuf scratch, int initialSize) {
-            this.scratch = scratch;
-            this.slices = new long[initialSize];
-            this.vals = new Object[initialSize];
+        void prepare(int minSize, boolean needVals) {
+            scratch.reset();
+            count = 0;
+            int cap = Math.max(16, minSize);
+            if (slices == null || slices.length < cap) {
+                slices = new long[cap];
+            }
+            if (needVals && (vals == null || vals.length < cap)) {
+                vals = new Object[cap];
+            }
+        }
+
+        long[] growSlices() {
+            int nextLen = slices.length << 1;
+            slices = Arrays.copyOf(slices, nextLen);
+            return slices;
+        }
+
+        void growSlicesAndVals() {
+            int nextLen = slices.length << 1;
+            slices = Arrays.copyOf(slices, nextLen);
+            vals = Arrays.copyOf(vals, nextLen);
+        }
+
+        long[] ensureAuxSlices(int n) {
+            if (auxSlices == null || auxSlices.length < n) {
+                auxSlices = new long[n];
+            }
+            return auxSlices;
+        }
+
+        Object[] ensureAuxVals(int n) {
+            if (auxVals == null || auxVals.length < n) {
+                auxVals = new Object[n];
+            }
+            return auxVals;
+        }
+
+        void resetAndTrim() {
+            if (vals != null && count > 0) {
+                Arrays.fill(vals, 0, Math.min(count, vals.length), null);
+            }
+            count = 0;
+            scratch.reset();
+            if (scratch.data.length > MAX_RETAINED_SCRATCH) {
+                scratch.data = new byte[128];
+            }
+            if (slices != null && slices.length > MAX_RETAINED_SLOTS) {
+                slices = null;
+            }
+            if (vals != null && vals.length > MAX_RETAINED_SLOTS) {
+                vals = null;
+            }
+            if (auxSlices != null && auxSlices.length > MAX_RETAINED_SLOTS) {
+                auxSlices = null;
+            }
+            if (auxVals != null && auxVals.length > MAX_RETAINED_SLOTS) {
+                auxVals = null;
+            }
+        }
+    }
+
+    private final class MapKeyCollector extends AFn {
+        private final SortFrame frame;
+
+        MapKeyCollector(SortFrame frame) {
+            this.frame = frame;
         }
 
         @Override
         public Object invoke(Object acc, Object k, Object v) {
+            ByteBuf scratch = frame.scratch;
             int start = scratch.pos;
             writeValue(k, scratch);
             int end = scratch.pos;
-            if (count == slices.length) {
-                int nextLen = slices.length << 1;
-                slices = Arrays.copyOf(slices, nextLen);
-                vals = Arrays.copyOf(vals, nextLen);
+            int c = frame.count;
+            if (c == frame.slices.length) {
+                frame.growSlicesAndVals();
             }
-            slices[count] = packSlice(start, end);
-            vals[count] = v;
-            count++;
+            frame.slices[c] = packSlice(start, end);
+            frame.vals[c] = v;
+            frame.count = c + 1;
             return acc;
         }
     }
 
-    private void emitSortedMapEntries(byte[] keyData, long[] keySlices, Object[] vals, int count, ByteBuf dest) {
+    private void emitSortedMapEntries(SortFrame frame, int count, ByteBuf dest) {
         if (count == 0) {
             return;
         }
-        sortMapEntries(keyData, keySlices, vals, count);
+        byte[] keyData = frame.scratch.data;
+        long[] keySlices = frame.slices;
+        Object[] vals = frame.vals;
+        sortMapEntries(frame, keyData, keySlices, vals, count);
         int i = 0;
         while (i < count) {
             long slice = keySlices[i];
@@ -960,9 +1032,10 @@ public final class CanonicalSerializer {
                 writeValue(val, dest);
             } else {
                 int tiedCount = runEnd - i;
-                ByteBuf valScratch = acquireScratch();
+                SortFrame valFrame = acquireFrame(tiedCount, false);
                 try {
-                    long[] valSlices = new long[tiedCount];
+                    ByteBuf valScratch = valFrame.scratch;
+                    long[] valSlices = valFrame.slices;
                     for (int t = 0; t < tiedCount; t++) {
                         int vStart = valScratch.pos;
                         Object val = vals[i + t];
@@ -970,7 +1043,7 @@ public final class CanonicalSerializer {
                         writeValue(val, valScratch);
                         valSlices[t] = packSlice(vStart, valScratch.pos);
                     }
-                    sortSlices(valScratch.data, valSlices, tiedCount);
+                    sortSlices(valFrame, valScratch.data, valSlices, tiedCount);
                     byte[] valData = valScratch.data;
                     for (int t = 0; t < tiedCount; t++) {
                         dest.writeBytes(keyData, start, keyLen);
@@ -980,11 +1053,12 @@ public final class CanonicalSerializer {
                         dest.writeBytes(valData, vStart, vEnd - vStart);
                     }
                 } finally {
-                    releaseScratch();
+                    releaseFrame();
                 }
             }
             i = runEnd;
         }
+        frame.count = 0;
     }
 
     private static long packSlice(int start, int end) {
@@ -997,17 +1071,19 @@ public final class CanonicalSerializer {
                 data, (int) (b >>> 32), (int) b);
     }
 
-    private static void sortSlices(byte[] data, long[] slices, int count) {
+    private static void sortSlices(SortFrame frame, byte[] data, long[] slices, int count) {
         if (count <= 16) {
             insertionSort(data, slices, 0, count);
         } else {
-            long[] aux = new long[count];
+            long[] aux = frame.ensureAuxSlices(count);
             mergeSort(data, slices, aux, 0, count);
         }
     }
 
-    private static void emitSortedSlices(byte[] data, long[] slices, int count, ByteBuf dest) {
-        sortSlices(data, slices, count);
+    private static void emitSortedSlices(SortFrame frame, int count, ByteBuf dest) {
+        byte[] data = frame.scratch.data;
+        long[] slices = frame.slices;
+        sortSlices(frame, data, slices, count);
         for (int i = 0; i < count; i++) {
             long slice = slices[i];
             int start = (int) (slice >>> 32);
@@ -1056,13 +1132,17 @@ public final class CanonicalSerializer {
         }
     }
 
-    private static void sortMapEntries(byte[] data, long[] slices, Object[] vals, int count) {
+    private static void sortMapEntries(SortFrame frame, byte[] data, long[] slices, Object[] vals, int count) {
         if (count <= 16) {
             insertionSortMap(data, slices, vals, 0, count);
         } else {
-            long[] auxSlices = new long[count];
-            Object[] auxVals = new Object[count];
-            mergeSortMap(data, slices, vals, auxSlices, auxVals, 0, count);
+            long[] auxSlices = frame.ensureAuxSlices(count);
+            Object[] auxVals = frame.ensureAuxVals(count);
+            try {
+                mergeSortMap(data, slices, vals, auxSlices, auxVals, 0, count);
+            } finally {
+                Arrays.fill(auxVals, 0, count, null);
+            }
         }
     }
 
