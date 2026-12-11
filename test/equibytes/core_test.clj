@@ -658,6 +658,7 @@
         big-ascii
         big-utf8
         (str (apply str (repeat 20000 "a")) "λ")
+        (vec (repeat 400 (str (apply str (repeat 40 "a")) "λ")))
         (apply str (repeat 63 "a"))
         (str (apply str (repeat 62 "a")) "λ")
         (keyword (str (apply str (repeat 62 "a")) "λ") "k")

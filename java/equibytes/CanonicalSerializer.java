@@ -234,7 +234,7 @@ public final class CanonicalSerializer {
     }
 
     public static byte[] serialize(Object value, SerializerOptions options) {
-        ByteBuf rootBuf = new ByteBuf(1024);
+        ByteBuf rootBuf = new ByteBuf(128);
         CanonicalSerializer ser = new CanonicalSerializer(options);
         ser.writeValue(value, rootBuf);
         return rootBuf.toByteArray();
@@ -274,7 +274,7 @@ public final class CanonicalSerializer {
         }
         ByteBuf buf = scratchBufs[depth];
         if (buf == null) {
-            buf = new ByteBuf(512);
+            buf = new ByteBuf(128);
             scratchBufs[depth] = buf;
         } else {
             buf.reset();

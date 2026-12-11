@@ -21,7 +21,7 @@ final class ByteBuf {
     private char[] stringCharScratch;
 
     ByteBuf() {
-        this(1024);
+        this(128);
     }
 
     ByteBuf(int initialCapacity) {
@@ -33,7 +33,7 @@ final class ByteBuf {
     }
 
     ByteBuf(OutputStream out) {
-        this.data = new byte[4096];
+        this.data = new byte[128];
         this.pos = 0;
         this.out = out;
         this.digest = null;
@@ -41,7 +41,7 @@ final class ByteBuf {
     }
 
     ByteBuf(MessageDigest digest) {
-        this.data = new byte[4096];
+        this.data = new byte[128];
         this.pos = 0;
         this.out = null;
         this.digest = digest;
@@ -278,13 +278,18 @@ final class ByteBuf {
     }
 
     private void writeShortString(String s, int charLen, long headerBias) {
-        ensureCapacity(1 + (charLen << 1));
+        ensureCapacity(1 + charLen);
         byte[] d = data;
         int headerPos = pos;
         int p = headerPos + 1;
         for (int i = 0; i < charLen; i++) {
             char c = s.charAt(i);
             if (c > 0xFF) {
+                // pos is still at headerPos, so if ensureCapacity flushes in streaming mode
+                // it flushes only complete prior values and resets pos to 0.
+                ensureCapacity(1 + (charLen << 1));
+                d = data;
+                headerPos = pos;
                 p = headerPos + 1;
                 for (int j = 0; j < charLen; j++) {
                     char cj = s.charAt(j);
@@ -318,9 +323,9 @@ final class ByteBuf {
 
         if (prefixLatin1) {
             if (streaming) {
-                // charLen <= STRING_CHUNK_CHARS (4096), so 10 + 2*charLen <= 8202 <= STREAM_MAX_CHUNK;
+                // charLen <= STRING_CHUNK_CHARS (4096), so 10 + charLen <= 4106 <= STREAM_MAX_CHUNK;
                 // ensuring capacity upfront guarantees no flush occurs before Latin-1 verification.
-                ensureCapacity(10 + (charLen << 1));
+                ensureCapacity(10 + charLen);
             } else {
                 reserveIfInMemory(10L + charLen);
             }
