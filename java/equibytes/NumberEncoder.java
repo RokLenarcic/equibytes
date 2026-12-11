@@ -7,12 +7,6 @@ import java.math.BigDecimal;
 import java.math.BigInteger;
 
 final class NumberEncoder {
-    static final int TAG_INT = 0x03;
-    static final int TAG_RATIO = 0x04;
-    static final int TAG_POS_INF = 0x05;
-    static final int TAG_NEG_INF = 0x06;
-    static final int TAG_NAN = 0x07;
-
     private static final double MAX_EXACT_INT_DOUBLE = 9007199254740992.0; // 2^53
     private static final BigInteger FIVE = BigInteger.valueOf(5);
 
@@ -37,12 +31,12 @@ final class NumberEncoder {
     private NumberEncoder() {}
 
     static void writeInteger(ByteBuf buf, long v) {
-        buf.writeByte(TAG_INT);
+        buf.writeByte(WireTags.TAG_INT);
         writeIntPayload(buf, v);
     }
 
     static void writeBigInteger(ByteBuf buf, BigInteger bi) {
-        buf.writeByte(TAG_INT);
+        buf.writeByte(WireTags.TAG_INT);
         writeBigIntegerPayload(buf, bi);
     }
 
@@ -56,11 +50,11 @@ final class NumberEncoder {
 
     static void writeDouble(ByteBuf buf, double d) {
         if (Double.isNaN(d)) {
-            buf.writeByte(TAG_NAN);
+            buf.writeByte(WireTags.TAG_NAN);
             return;
         }
         if (Double.isInfinite(d)) {
-            buf.writeByte(d > 0.0 ? TAG_POS_INF : TAG_NEG_INF);
+            buf.writeByte(d > 0.0 ? WireTags.TAG_POS_INF : WireTags.TAG_NEG_INF);
             return;
         }
         if (d == 0.0) {
@@ -113,7 +107,13 @@ final class NumberEncoder {
             writeInteger(buf, 0L);
             return;
         }
-        BigDecimal stripped = bd.stripTrailingZeros();
+        BigDecimal stripped;
+        try {
+            stripped = bd.stripTrailingZeros();
+        } catch (ArithmeticException e) {
+            throw new IllegalArgumentException(
+                    "BigDecimal scale out of representable range for canonical serialization: " + bd.scale(), e);
+        }
         int scale = stripped.scale();
         BigInteger unscaled = stripped.unscaledValue();
         if (unscaled.bitLength() < 64) {
@@ -126,6 +126,9 @@ final class NumberEncoder {
     static void writeRatio(ByteBuf buf, Ratio r) {
         BigInteger n = r.numerator;
         BigInteger d = r.denominator;
+        if (d.signum() == 0) {
+            throw new IllegalArgumentException("Cannot canonically serialize Ratio with zero denominator");
+        }
         if (n.signum() == 0) {
             writeInteger(buf, 0L);
             return;
@@ -143,7 +146,7 @@ final class NumberEncoder {
             writeBigInteger(buf, n);
             return;
         }
-        buf.writeByte(TAG_RATIO);
+        buf.writeByte(WireTags.TAG_RATIO);
         writeBigIntegerPayload(buf, n);
         writeBigIntegerPayload(buf, d);
     }
@@ -162,12 +165,15 @@ final class NumberEncoder {
             return;
         }
         if (scale < 0) {
-            int shift = -scale;
+            long shift = -(long) scale;
             if (shift < POW10_LONG.length && unscaled != Long.MIN_VALUE
-                    && Math.abs(unscaled) <= MAX_LONG_FOR_POW10[shift]) {
-                writeInteger(buf, unscaled * POW10_LONG[shift]);
+                    && Math.abs(unscaled) <= MAX_LONG_FOR_POW10[(int) shift]) {
+                writeInteger(buf, unscaled * POW10_LONG[(int) shift]);
+            } else if (shift <= Integer.MAX_VALUE) {
+                writeBigInteger(buf, BigInteger.valueOf(unscaled).multiply(BigInteger.TEN.pow((int) shift)));
             } else {
-                writeBigInteger(buf, BigInteger.valueOf(unscaled).multiply(BigInteger.TEN.pow(shift)));
+                throw new IllegalArgumentException(
+                        "BigDecimal scale out of representable range for canonical serialization: " + scale);
             }
             return;
         }
@@ -180,12 +186,12 @@ final class NumberEncoder {
             if (scale < POW5_LONG.length && remTwos < 63
                     && Long.numberOfLeadingZeros(POW5_LONG[scale]) > remTwos) {
                 long den = POW5_LONG[scale] << remTwos;
-                buf.writeByte(TAG_RATIO);
+                buf.writeByte(WireTags.TAG_RATIO);
                 writeIntPayload(buf, num);
                 writeIntPayload(buf, den);
             } else {
                 BigInteger den = FIVE.pow(scale).shiftLeft(remTwos);
-                buf.writeByte(TAG_RATIO);
+                buf.writeByte(WireTags.TAG_RATIO);
                 writeIntPayload(buf, num);
                 writeBigIntegerPayload(buf, den);
             }
@@ -200,12 +206,12 @@ final class NumberEncoder {
             if (remFives < POW5_LONG.length && scale < 63
                     && Long.numberOfLeadingZeros(POW5_LONG[remFives]) > scale) {
                 long den = POW5_LONG[remFives] << scale;
-                buf.writeByte(TAG_RATIO);
+                buf.writeByte(WireTags.TAG_RATIO);
                 writeIntPayload(buf, num);
                 writeIntPayload(buf, den);
             } else {
                 BigInteger den = FIVE.pow(remFives).shiftLeft(scale);
-                buf.writeByte(TAG_RATIO);
+                buf.writeByte(WireTags.TAG_RATIO);
                 writeIntPayload(buf, num);
                 writeBigIntegerPayload(buf, den);
             }
@@ -222,7 +228,12 @@ final class NumberEncoder {
             return;
         }
         if (scale < 0) {
-            writeBigInteger(buf, unscaled.multiply(BigInteger.TEN.pow(-scale)));
+            long shift = -(long) scale;
+            if (shift > Integer.MAX_VALUE) {
+                throw new IllegalArgumentException(
+                        "BigDecimal scale out of representable range for canonical serialization: " + scale);
+            }
+            writeBigInteger(buf, unscaled.multiply(BigInteger.TEN.pow((int) shift)));
             return;
         }
 
@@ -231,7 +242,7 @@ final class NumberEncoder {
             int twos = Math.min(scale, unscaled.getLowestSetBit());
             BigInteger num = unscaled.shiftRight(twos);
             BigInteger den = FIVE.pow(scale).shiftLeft(scale - twos);
-            buf.writeByte(TAG_RATIO);
+            buf.writeByte(WireTags.TAG_RATIO);
             writeBigIntegerPayload(buf, num);
             writeBigIntegerPayload(buf, den);
         } else {
@@ -247,7 +258,7 @@ final class NumberEncoder {
                 }
             }
             BigInteger den = FIVE.pow(scale - fives).shiftLeft(scale);
-            buf.writeByte(TAG_RATIO);
+            buf.writeByte(WireTags.TAG_RATIO);
             writeBigIntegerPayload(buf, num);
             writeBigIntegerPayload(buf, den);
         }

@@ -1,79 +1,280 @@
 package equibytes;
 
+import clojure.lang.AFn;
 import clojure.lang.BigInt;
-import clojure.lang.IMapEntry;
+import clojure.lang.Cycle;
+import clojure.lang.IKVReduce;
 import clojure.lang.IMeta;
+import clojure.lang.IObj;
 import clojure.lang.IPersistentMap;
 import clojure.lang.IPersistentSet;
 import clojure.lang.IRecord;
 import clojure.lang.ISeq;
+import clojure.lang.Iterate;
 import clojure.lang.Keyword;
 import clojure.lang.RT;
 import clojure.lang.Ratio;
+import clojure.lang.ReaderConditional;
+import clojure.lang.Repeat;
+import clojure.lang.Seqable;
 import clojure.lang.Sequential;
 import clojure.lang.Symbol;
+import clojure.lang.TaggedLiteral;
+import clojure.lang.Var;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.io.UncheckedIOException;
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.net.URI;
 import java.security.MessageDigest;
+import java.sql.Timestamp;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.MonthDay;
+import java.time.OffsetDateTime;
+import java.time.OffsetTime;
+import java.time.Period;
+import java.time.Year;
+import java.time.YearMonth;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.util.Arrays;
+import java.util.Date;
+import java.util.IdentityHashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.RandomAccess;
 import java.util.Set;
+import java.util.UUID;
+import java.util.regex.Pattern;
 
 public final class CanonicalSerializer {
-    static final int TAG_NIL = 0x00;
-    static final int TAG_FALSE = 0x01;
-    static final int TAG_TRUE = 0x02;
-    // 0x03..0x07 reserved by NumberEncoder
-    static final int TAG_CHAR = 0x08;
-    static final int TAG_STRING = 0x09;
-    static final int TAG_KEYWORD = 0x0A;
-    static final int TAG_SYMBOL = 0x0B;
-    static final int TAG_SEQ = 0x0C;
-    static final int TAG_SET = 0x0D;
-    static final int TAG_MAP = 0x0E;
-    static final int TAG_RECORD = 0x0F;
-    static final int TAG_META = 0x10;
-    static final int END_MARKER = 0xFF;
+    static final int BIT_IMETA = 1 << 8;
+    static final int KIND_MASK = 0xFF;
 
+    static final int KIND_UNSUPPORTED = 0;
+    static final int KIND_CUSTOM = 1;
+    static final int KIND_STRING = 2;
+    static final int KIND_KEYWORD = 3;
+    static final int KIND_LONG_NUM = 4;
+    static final int KIND_BOOLEAN = 5;
+    static final int KIND_DOUBLE = 6;
+    static final int KIND_FLOAT = 7;
+    static final int KIND_SYMBOL = 8;
+    static final int KIND_CHAR = 9;
+    static final int KIND_BIGINT = 10;
+    static final int KIND_BIGINTEGER = 11;
+    static final int KIND_BIGDECIMAL = 12;
+    static final int KIND_RATIO = 13;
+    static final int KIND_RECORD_MAP = 14;
+    static final int KIND_RECORD_IPERSISTENT = 15;
+    static final int KIND_IKV_MAP = 16;
+    static final int KIND_JAVA_MAP = 17;
+    static final int KIND_IPERSISTENT_MAP = 18;
+    static final int KIND_JAVA_SET = 19;
+    static final int KIND_IPERSISTENT_SET = 20;
+    static final int KIND_RANDOM_ACCESS_LIST = 21;
+    static final int KIND_ITERABLE_SEQ = 22;
+    static final int KIND_RT_SEQ = 23;
+    static final int KIND_REPEAT_SEQ = 24;
+    static final int KIND_INFINITE_SEQ = 25;
+    static final int KIND_MAP_ENTRY = 26;
+    static final int KIND_UUID = 27;
+    static final int KIND_UTIL_DATE = 28;
+    static final int KIND_SQL_TIMESTAMP = 29;
+    static final int KIND_INSTANT = 30;
+    static final int KIND_LOCAL_DATE = 31;
+    static final int KIND_LOCAL_TIME = 32;
+    static final int KIND_LOCAL_DATE_TIME = 33;
+    static final int KIND_OFFSET_DATE_TIME = 34;
+    static final int KIND_OFFSET_TIME = 35;
+    static final int KIND_ZONED_DATE_TIME = 36;
+    static final int KIND_ZONE_ID = 37;
+    static final int KIND_DURATION = 38;
+    static final int KIND_PERIOD = 39;
+    static final int KIND_YEAR = 40;
+    static final int KIND_YEAR_MONTH = 41;
+    static final int KIND_MONTH_DAY = 42;
+    static final int KIND_ENUM = 43;
+    static final int KIND_PATTERN = 44;
+    static final int KIND_URI = 45;
+    static final int KIND_CLASS = 46;
+    static final int KIND_VAR = 47;
+    static final int KIND_TAGGED_LITERAL = 48;
+    static final int KIND_READER_CONDITIONAL = 49;
+    static final int KIND_BYTE_ARRAY = 50;
+    static final int KIND_BOOLEAN_ARRAY = 51;
+    static final int KIND_SHORT_ARRAY = 52;
+    static final int KIND_CHAR_ARRAY = 53;
+    static final int KIND_INT_ARRAY = 54;
+    static final int KIND_LONG_ARRAY = 55;
+    static final int KIND_FLOAT_ARRAY = 56;
+    static final int KIND_DOUBLE_ARRAY = 57;
+    static final int KIND_OBJECT_ARRAY = 58;
+    static final int KIND_COUNT = 59;
+
+    private static final int MAX_NESTING_DEPTH = 1024;
+    private static final int MAX_RETAINED_SCRATCH = 65_536;
+
+    static final ClassValue<Integer> BUILTIN_KIND = new ClassValue<>() {
+        @Override
+        protected Integer computeValue(Class<?> cls) {
+            int kind = classifyBuiltin(cls);
+            if (kind != KIND_UNSUPPORTED && kind != KIND_INFINITE_SEQ && IObj.class.isAssignableFrom(cls)) {
+                kind |= BIT_IMETA;
+            }
+            return kind;
+        }
+    };
+
+    private static int classifyBuiltin(Class<?> cls) {
+        if (cls.isArray()) {
+            if (cls == byte[].class) return KIND_BYTE_ARRAY;
+            if (cls == boolean[].class) return KIND_BOOLEAN_ARRAY;
+            if (cls == short[].class) return KIND_SHORT_ARRAY;
+            if (cls == char[].class) return KIND_CHAR_ARRAY;
+            if (cls == int[].class) return KIND_INT_ARRAY;
+            if (cls == long[].class) return KIND_LONG_ARRAY;
+            if (cls == float[].class) return KIND_FLOAT_ARRAY;
+            if (cls == double[].class) return KIND_DOUBLE_ARRAY;
+            return KIND_OBJECT_ARRAY;
+        }
+
+        if (cls == String.class) return KIND_STRING;
+        if (cls == Keyword.class) return KIND_KEYWORD;
+        if (cls == Long.class || cls == Integer.class || cls == Short.class || cls == Byte.class) return KIND_LONG_NUM;
+        if (cls == Boolean.class) return KIND_BOOLEAN;
+        if (cls == Double.class) return KIND_DOUBLE;
+        if (cls == Float.class) return KIND_FLOAT;
+        if (cls == Symbol.class) return KIND_SYMBOL;
+        if (cls == Character.class) return KIND_CHAR;
+        if (cls == BigInt.class) return KIND_BIGINT;
+        if (cls == Ratio.class) return KIND_RATIO;
+        if (cls == UUID.class) return KIND_UUID;
+        if (cls == Instant.class) return KIND_INSTANT;
+        if (cls == LocalDate.class) return KIND_LOCAL_DATE;
+        if (cls == LocalTime.class) return KIND_LOCAL_TIME;
+        if (cls == LocalDateTime.class) return KIND_LOCAL_DATE_TIME;
+        if (cls == OffsetDateTime.class) return KIND_OFFSET_DATE_TIME;
+        if (cls == OffsetTime.class) return KIND_OFFSET_TIME;
+        if (cls == ZonedDateTime.class) return KIND_ZONED_DATE_TIME;
+        if (cls == Duration.class) return KIND_DURATION;
+        if (cls == Period.class) return KIND_PERIOD;
+        if (cls == Year.class) return KIND_YEAR;
+        if (cls == YearMonth.class) return KIND_YEAR_MONTH;
+        if (cls == MonthDay.class) return KIND_MONTH_DAY;
+        if (cls == Pattern.class) return KIND_PATTERN;
+        if (cls == URI.class) return KIND_URI;
+        if (cls == Class.class) return KIND_CLASS;
+        if (cls == TaggedLiteral.class) return KIND_TAGGED_LITERAL;
+        if (cls == ReaderConditional.class) return KIND_READER_CONDITIONAL;
+
+        if (BigInteger.class.isAssignableFrom(cls)) return KIND_BIGINTEGER;
+        if (BigDecimal.class.isAssignableFrom(cls)) return KIND_BIGDECIMAL;
+        if (ZoneId.class.isAssignableFrom(cls)) return KIND_ZONE_ID;
+        if (Timestamp.class.isAssignableFrom(cls)) return KIND_SQL_TIMESTAMP;
+        if (Date.class.isAssignableFrom(cls)) return KIND_UTIL_DATE;
+        if (Enum.class.isAssignableFrom(cls)) return KIND_ENUM;
+        if (Var.class.isAssignableFrom(cls)) return KIND_VAR;
+
+        // Records MUST be classified before Map
+        if (IRecord.class.isAssignableFrom(cls)) {
+            if (Map.class.isAssignableFrom(cls)) return KIND_RECORD_MAP;
+            if (IPersistentMap.class.isAssignableFrom(cls)) return KIND_RECORD_IPERSISTENT;
+            return KIND_UNSUPPORTED;
+        }
+        if (IPersistentMap.class.isAssignableFrom(cls) && IKVReduce.class.isAssignableFrom(cls)) {
+            return KIND_IKV_MAP;
+        }
+        if (Map.class.isAssignableFrom(cls)) return KIND_JAVA_MAP;
+        if (IPersistentMap.class.isAssignableFrom(cls)) return KIND_IPERSISTENT_MAP;
+        if (Set.class.isAssignableFrom(cls)) return KIND_JAVA_SET;
+        if (IPersistentSet.class.isAssignableFrom(cls)) return KIND_IPERSISTENT_SET;
+        if (Sequential.class.isAssignableFrom(cls) || List.class.isAssignableFrom(cls)) {
+            if (cls == Cycle.class || cls == Iterate.class) {
+                return KIND_INFINITE_SEQ;
+            }
+            if (cls == Repeat.class) {
+                return KIND_REPEAT_SEQ;
+            }
+            if (RandomAccess.class.isAssignableFrom(cls) && List.class.isAssignableFrom(cls)) {
+                return KIND_RANDOM_ACCESS_LIST;
+            }
+            if (Iterable.class.isAssignableFrom(cls)) {
+                return KIND_ITERABLE_SEQ;
+            }
+            if (Seqable.class.isAssignableFrom(cls)) {
+                return KIND_RT_SEQ;
+            }
+            return KIND_UNSUPPORTED;
+        }
+        if (Map.Entry.class.isAssignableFrom(cls)) {
+            return KIND_MAP_ENTRY;
+        }
+        return KIND_UNSUPPORTED;
+    }
+
+    private final SerializerOptions options;
     private final boolean includeMeta;
-    private final ByteBuf rootBuf = new ByteBuf(256);
-    private ByteBuf[] scratchBufs = new ByteBuf[4];
+    private ByteBuf[] scratchBufs;
     private int depth = 0;
+    private int nestingDepth = 0;
+    private IdentityHashMap<Class<?>, SerializerOptions.ResolvedHandler> ephemeralCache;
+    private SingleEntryWriter singleEntryWriter;
 
-    private CanonicalSerializer(boolean includeMeta) {
-        this.includeMeta = includeMeta;
+    private CanonicalSerializer(SerializerOptions options) {
+        this.options = options;
+        this.includeMeta = options.includeMeta;
     }
 
-    public static byte[] serialize(Object value, boolean includeMeta) {
-        CanonicalSerializer ser = new CanonicalSerializer(includeMeta);
-        ser.writeValue(value, ser.rootBuf);
-        return ser.rootBuf.toByteArray();
+    public static byte[] serialize(Object value, SerializerOptions options) {
+        ByteBuf rootBuf = new ByteBuf(1024);
+        CanonicalSerializer ser = new CanonicalSerializer(options);
+        ser.writeValue(value, rootBuf);
+        return rootBuf.toByteArray();
     }
 
-    public static void writeTo(OutputStream out, Object value, boolean includeMeta) throws IOException {
-        CanonicalSerializer ser = new CanonicalSerializer(includeMeta);
-        ser.writeValue(value, ser.rootBuf);
-        ser.rootBuf.writeTo(out);
+    public static void writeTo(OutputStream out, Object value, SerializerOptions options) throws IOException {
+        ByteBuf rootBuf = new ByteBuf(out);
+        CanonicalSerializer ser = new CanonicalSerializer(options);
+        try {
+            ser.writeValue(value, rootBuf);
+            rootBuf.flush();
+        } catch (UncheckedIOException e) {
+            throw e.getCause();
+        }
     }
 
-    public static void updateDigest(MessageDigest digest, Object value, boolean includeMeta) {
-        CanonicalSerializer ser = new CanonicalSerializer(includeMeta);
-        ser.writeValue(value, ser.rootBuf);
-        ser.rootBuf.updateDigest(digest);
+    public static void updateDigest(MessageDigest digest, Object value, SerializerOptions options) {
+        ByteBuf rootBuf = new ByteBuf(digest);
+        CanonicalSerializer ser = new CanonicalSerializer(options);
+        ser.writeValue(value, rootBuf);
+        rootBuf.flush();
+    }
+
+    private void enterDepth() {
+        if (++nestingDepth > MAX_NESTING_DEPTH) {
+            throw new IllegalArgumentException(
+                    "Maximum nesting depth exceeded (" + MAX_NESTING_DEPTH
+                            + "); possible cyclic data structure or recursive custom encoder");
+        }
     }
 
     private ByteBuf acquireScratch() {
-        if (depth >= scratchBufs.length) {
+        if (scratchBufs == null) {
+            scratchBufs = new ByteBuf[4];
+        } else if (depth >= scratchBufs.length) {
             scratchBufs = Arrays.copyOf(scratchBufs, scratchBufs.length << 1);
         }
         ByteBuf buf = scratchBufs[depth];
         if (buf == null) {
-            buf = new ByteBuf(256);
+            buf = new ByteBuf(512);
             scratchBufs[depth] = buf;
         } else {
             buf.reset();
@@ -84,140 +285,395 @@ public final class CanonicalSerializer {
 
     private void releaseScratch() {
         depth--;
+        ByteBuf buf = scratchBufs[depth];
+        if (buf != null && buf.data.length > MAX_RETAINED_SCRATCH) {
+            scratchBufs[depth] = null;
+        }
+    }
+
+    private SingleEntryWriter singleEntryWriter() {
+        if (singleEntryWriter == null) {
+            singleEntryWriter = new SingleEntryWriter();
+        }
+        return singleEntryWriter;
+    }
+
+    private SerializerOptions.ResolvedHandler resolveCustom(Class<?> cls) {
+        if (options.classCache != null) {
+            return options.classCache.get(cls);
+        }
+        if (ephemeralCache == null) {
+            ephemeralCache = new IdentityHashMap<>(16);
+        }
+        SerializerOptions.ResolvedHandler h = ephemeralCache.get(cls);
+        if (h == null) {
+            h = SerializerOptions.resolve(cls, options.encoders);
+            ephemeralCache.put(cls, h);
+        }
+        return h;
     }
 
     private void writeValue(Object x, ByteBuf dest) {
         if (x == null) {
-            dest.writeByte(TAG_NIL);
+            dest.writeByte(WireTags.TAG_NIL);
             return;
         }
-        if (includeMeta && x instanceof IMeta) {
+
+        Class<?> cls = x.getClass();
+
+        if (options.encoders == null) {
+            // Ultra-hot exact-class fast path for the 3 most common non-IMeta leaf types
+            if (cls == String.class) {
+                dest.writeByte(WireTags.TAG_STRING);
+                dest.writeString((String) x);
+                return;
+            }
+            if (cls == Keyword.class) {
+                Keyword kw = (Keyword) x;
+                dest.writeByte(WireTags.TAG_KEYWORD);
+                dest.writeNullableString(kw.getNamespace());
+                dest.writeString(kw.getName());
+                return;
+            }
+            if (cls == Long.class) {
+                NumberEncoder.writeInteger(dest, (Long) x);
+                return;
+            }
+
+            int kindWithFlags = BUILTIN_KIND.get(cls);
+            if (includeMeta && (kindWithFlags & BIT_IMETA) != 0) {
+                IPersistentMap m = ((IMeta) x).meta();
+                if (m != null) {
+                    dest.writeByte(WireTags.TAG_META);
+                    enterDepth();
+                    writeValue(m, dest);
+                    nestingDepth--;
+                }
+            }
+            dispatchBuiltin(kindWithFlags & KIND_MASK, x, dest);
+            return;
+        }
+
+        SerializerOptions.ResolvedHandler h = resolveCustom(cls);
+        int kind = h.kind & KIND_MASK;
+        if (kind == KIND_CUSTOM) {
+            Object projected = h.customFn.invoke(x);
+            if (projected == x) {
+                throw new IllegalArgumentException(
+                        "Custom encoder for " + h.customTypeId + " returned the input object itself");
+            }
+            dest.writeByte(WireTags.TAG_CUSTOM);
+            dest.writeString(h.customTypeId);
+            enterDepth();
+            writeValue(projected, dest);
+            nestingDepth--;
+            return;
+        }
+        if (includeMeta && (h.kind & BIT_IMETA) != 0) {
             IPersistentMap m = ((IMeta) x).meta();
             if (m != null) {
-                dest.writeByte(TAG_META);
+                dest.writeByte(WireTags.TAG_META);
+                enterDepth();
                 writeValue(m, dest);
-                writeUnwrapped(x, dest);
-                return;
+                nestingDepth--;
             }
         }
-        writeUnwrapped(x, dest);
+        dispatchBuiltin(kind, x, dest);
     }
 
-    private void writeUnwrapped(Object x, ByteBuf dest) {
-        if (x instanceof String) {
-            dest.writeByte(TAG_STRING);
-            dest.writeString((String) x);
-            return;
-        }
-        if (x instanceof Keyword) {
-            Keyword kw = (Keyword) x;
-            dest.writeByte(TAG_KEYWORD);
-            dest.writeNullableString(kw.getNamespace());
-            dest.writeString(kw.getName());
-            return;
-        }
-        if (x instanceof Long || x instanceof Integer || x instanceof Short || x instanceof Byte) {
-            NumberEncoder.writeInteger(dest, ((Number) x).longValue());
-            return;
-        }
-        if (x instanceof Boolean) {
-            dest.writeByte(((Boolean) x) ? TAG_TRUE : TAG_FALSE);
-            return;
-        }
-        if (x instanceof Double) {
-            NumberEncoder.writeDouble(dest, (Double) x);
-            return;
-        }
-        if (x instanceof Float) {
-            NumberEncoder.writeDouble(dest, ((Float) x).doubleValue());
-            return;
-        }
-        if (x instanceof Symbol) {
-            Symbol sym = (Symbol) x;
-            dest.writeByte(TAG_SYMBOL);
-            dest.writeNullableString(sym.getNamespace());
-            dest.writeString(sym.getName());
-            return;
-        }
-        if (x instanceof Character) {
-            dest.writeByte(TAG_CHAR);
-            dest.writeShortBE((Character) x);
-            return;
-        }
-        if (x instanceof BigInt) {
-            NumberEncoder.writeBigInt(dest, (BigInt) x);
-            return;
-        }
-        if (x instanceof BigInteger) {
-            NumberEncoder.writeBigInteger(dest, (BigInteger) x);
-            return;
-        }
-        if (x instanceof BigDecimal) {
-            NumberEncoder.writeBigDecimal(dest, (BigDecimal) x);
-            return;
-        }
-        if (x instanceof Ratio) {
-            NumberEncoder.writeRatio(dest, (Ratio) x);
-            return;
-        }
-        // Records MUST be detected before Map
-        if (x instanceof IRecord) {
-            dest.writeByte(TAG_RECORD);
-            dest.writeString(x.getClass().getName());
-            writeMapEntries(x, dest);
-            dest.writeByte(END_MARKER);
-            return;
-        }
-        if (x instanceof Map || x instanceof IPersistentMap) {
-            dest.writeByte(TAG_MAP);
-            writeMapEntries(x, dest);
-            dest.writeByte(END_MARKER);
-            return;
-        }
-        if (x instanceof Set || x instanceof IPersistentSet) {
-            dest.writeByte(TAG_SET);
-            writeSetElements(x, dest);
-            dest.writeByte(END_MARKER);
-            return;
-        }
-        if (x instanceof Sequential || x instanceof List) {
-            dest.writeByte(TAG_SEQ);
-            writeSequential(x, dest);
-            dest.writeByte(END_MARKER);
-            return;
-        }
-        throw new IllegalArgumentException("Unsupported type for canonical serialization: " + x.getClass().getName());
-    }
-
-    private void writeSequential(Object x, ByteBuf dest) {
-        if (x instanceof RandomAccess && x instanceof List) {
-            List<?> list = (List<?>) x;
-            for (int i = 0, n = list.size(); i < n; i++) {
-                writeValue(list.get(i), dest);
-            }
-        } else if (x instanceof Iterable) {
-            for (Object elem : (Iterable<?>) x) {
-                writeValue(elem, dest);
-            }
-        } else {
-            for (ISeq s = RT.seq(x); s != null; s = s.next()) {
-                writeValue(s.first(), dest);
-            }
-        }
-    }
-
-    private void writeSetElements(Object x, ByteBuf dest) {
-        if (x instanceof Set) {
-            Set<?> set = (Set<?>) x;
-            int size = set.size();
-            if (size == 0) {
+    private void dispatchBuiltin(int kind, Object x, ByteBuf dest) {
+        switch (kind) {
+            case KIND_STRING:
+                dest.writeByte(WireTags.TAG_STRING);
+                dest.writeString((String) x);
+                return;
+            case KIND_KEYWORD: {
+                Keyword kw = (Keyword) x;
+                dest.writeByte(WireTags.TAG_KEYWORD);
+                dest.writeNullableString(kw.getNamespace());
+                dest.writeString(kw.getName());
                 return;
             }
-            if (size == 1) {
-                writeValue(set.iterator().next(), dest);
+            case KIND_LONG_NUM:
+                NumberEncoder.writeInteger(dest, ((Number) x).longValue());
+                return;
+            case KIND_BOOLEAN:
+                dest.writeByte(((Boolean) x) ? WireTags.TAG_TRUE : WireTags.TAG_FALSE);
+                return;
+            case KIND_DOUBLE:
+                NumberEncoder.writeDouble(dest, (Double) x);
+                return;
+            case KIND_FLOAT:
+                NumberEncoder.writeDouble(dest, ((Float) x).doubleValue());
+                return;
+            case KIND_SYMBOL: {
+                Symbol sym = (Symbol) x;
+                dest.writeByte(WireTags.TAG_SYMBOL);
+                dest.writeNullableString(sym.getNamespace());
+                dest.writeString(sym.getName());
                 return;
             }
-            ByteBuf scratch = acquireScratch();
+            case KIND_CHAR:
+                dest.writeByte(WireTags.TAG_CHAR);
+                dest.writeShortBE((Character) x);
+                return;
+            case KIND_BIGINT:
+                NumberEncoder.writeBigInt(dest, (BigInt) x);
+                return;
+            case KIND_BIGINTEGER:
+                NumberEncoder.writeBigInteger(dest, (BigInteger) x);
+                return;
+            case KIND_BIGDECIMAL:
+                NumberEncoder.writeBigDecimal(dest, (BigDecimal) x);
+                return;
+            case KIND_RATIO:
+                NumberEncoder.writeRatio(dest, (Ratio) x);
+                return;
+            case KIND_RECORD_MAP:
+                enterDepth();
+                dest.writeByte(WireTags.TAG_RECORD);
+                dest.writeString(x.getClass().getName());
+                writeJavaMapEntries((Map<?, ?>) x, dest);
+                dest.writeByte(WireTags.END_MARKER);
+                nestingDepth--;
+                return;
+            case KIND_RECORD_IPERSISTENT:
+                enterDepth();
+                dest.writeByte(WireTags.TAG_RECORD);
+                dest.writeString(x.getClass().getName());
+                writePersistentMapEntries((IPersistentMap) x, dest);
+                dest.writeByte(WireTags.END_MARKER);
+                nestingDepth--;
+                return;
+            case KIND_IKV_MAP:
+                enterDepth();
+                dest.writeByte(WireTags.TAG_MAP);
+                writeIkvMapEntries((IPersistentMap) x, dest);
+                dest.writeByte(WireTags.END_MARKER);
+                nestingDepth--;
+                return;
+            case KIND_JAVA_MAP:
+                enterDepth();
+                dest.writeByte(WireTags.TAG_MAP);
+                writeJavaMapEntries((Map<?, ?>) x, dest);
+                dest.writeByte(WireTags.END_MARKER);
+                nestingDepth--;
+                return;
+            case KIND_IPERSISTENT_MAP:
+                enterDepth();
+                dest.writeByte(WireTags.TAG_MAP);
+                writePersistentMapEntries((IPersistentMap) x, dest);
+                dest.writeByte(WireTags.END_MARKER);
+                nestingDepth--;
+                return;
+            case KIND_JAVA_SET:
+                enterDepth();
+                dest.writeByte(WireTags.TAG_SET);
+                writeJavaSetElements((Set<?>) x, dest);
+                dest.writeByte(WireTags.END_MARKER);
+                nestingDepth--;
+                return;
+            case KIND_IPERSISTENT_SET:
+                enterDepth();
+                dest.writeByte(WireTags.TAG_SET);
+                writePersistentSetElements((IPersistentSet) x, dest);
+                dest.writeByte(WireTags.END_MARKER);
+                nestingDepth--;
+                return;
+            case KIND_RANDOM_ACCESS_LIST: {
+                enterDepth();
+                dest.writeByte(WireTags.TAG_SEQ);
+                List<?> list = (List<?>) x;
+                for (int i = 0, n = list.size(); i < n; i++) {
+                    writeValue(list.get(i), dest);
+                }
+                dest.writeByte(WireTags.END_MARKER);
+                nestingDepth--;
+                return;
+            }
+            case KIND_ITERABLE_SEQ:
+                enterDepth();
+                dest.writeByte(WireTags.TAG_SEQ);
+                for (Object elem : (Iterable<?>) x) {
+                    writeValue(elem, dest);
+                }
+                dest.writeByte(WireTags.END_MARKER);
+                nestingDepth--;
+                return;
+            case KIND_RT_SEQ:
+                enterDepth();
+                dest.writeByte(WireTags.TAG_SEQ);
+                for (ISeq s = RT.seq(x); s != null; s = s.next()) {
+                    writeValue(s.first(), dest);
+                }
+                dest.writeByte(WireTags.END_MARKER);
+                nestingDepth--;
+                return;
+            case KIND_REPEAT_SEQ: {
+                Repeat r = (Repeat) x;
+                if (r.next() == r) {
+                    throw new IllegalArgumentException(
+                            "Cannot canonically serialize infinite sequence: " + r.getClass().getName());
+                }
+                enterDepth();
+                dest.writeByte(WireTags.TAG_SEQ);
+                for (ISeq s = r; s != null; s = s.next()) {
+                    writeValue(s.first(), dest);
+                }
+                dest.writeByte(WireTags.END_MARKER);
+                nestingDepth--;
+                return;
+            }
+            case KIND_INFINITE_SEQ:
+                throw new IllegalArgumentException(
+                        "Cannot canonically serialize infinite sequence: " + x.getClass().getName());
+            case KIND_MAP_ENTRY: {
+                enterDepth();
+                Map.Entry<?, ?> e = (Map.Entry<?, ?>) x;
+                dest.writeByte(WireTags.TAG_SEQ);
+                writeValue(e.getKey(), dest);
+                writeValue(e.getValue(), dest);
+                dest.writeByte(WireTags.END_MARKER);
+                nestingDepth--;
+                return;
+            }
+            case KIND_UUID:
+                ValueEncoders.writeUUID(dest, (UUID) x);
+                return;
+            case KIND_UTIL_DATE:
+                ValueEncoders.writeUtilDate(dest, (Date) x);
+                return;
+            case KIND_SQL_TIMESTAMP:
+                ValueEncoders.writeSqlTimestamp(dest, (Timestamp) x);
+                return;
+            case KIND_INSTANT:
+                ValueEncoders.writeInstant(dest, (Instant) x);
+                return;
+            case KIND_LOCAL_DATE:
+                ValueEncoders.writeLocalDate(dest, (LocalDate) x);
+                return;
+            case KIND_LOCAL_TIME:
+                ValueEncoders.writeLocalTime(dest, (LocalTime) x);
+                return;
+            case KIND_LOCAL_DATE_TIME:
+                ValueEncoders.writeLocalDateTime(dest, (LocalDateTime) x);
+                return;
+            case KIND_OFFSET_DATE_TIME:
+                ValueEncoders.writeOffsetDateTime(dest, (OffsetDateTime) x);
+                return;
+            case KIND_OFFSET_TIME:
+                ValueEncoders.writeOffsetTime(dest, (OffsetTime) x);
+                return;
+            case KIND_ZONED_DATE_TIME:
+                ValueEncoders.writeZonedDateTime(dest, (ZonedDateTime) x);
+                return;
+            case KIND_ZONE_ID:
+                ValueEncoders.writeZoneId(dest, (ZoneId) x);
+                return;
+            case KIND_DURATION:
+                ValueEncoders.writeDuration(dest, (Duration) x);
+                return;
+            case KIND_PERIOD:
+                ValueEncoders.writePeriod(dest, (Period) x);
+                return;
+            case KIND_YEAR:
+                ValueEncoders.writeYear(dest, (Year) x);
+                return;
+            case KIND_YEAR_MONTH:
+                ValueEncoders.writeYearMonth(dest, (YearMonth) x);
+                return;
+            case KIND_MONTH_DAY:
+                ValueEncoders.writeMonthDay(dest, (MonthDay) x);
+                return;
+            case KIND_ENUM:
+                ValueEncoders.writeEnum(dest, (Enum<?>) x);
+                return;
+            case KIND_PATTERN:
+                ValueEncoders.writePattern(dest, (Pattern) x);
+                return;
+            case KIND_URI:
+                ValueEncoders.writeURI(dest, (URI) x);
+                return;
+            case KIND_CLASS:
+                ValueEncoders.writeClass(dest, (Class<?>) x);
+                return;
+            case KIND_VAR:
+                ValueEncoders.writeVar(dest, (Var) x);
+                return;
+            case KIND_TAGGED_LITERAL: {
+                enterDepth();
+                TaggedLiteral tl = (TaggedLiteral) x;
+                dest.writeByte(WireTags.TAG_TAGGED_LITERAL);
+                writeValue(tl.tag, dest);
+                writeValue(tl.form, dest);
+                nestingDepth--;
+                return;
+            }
+            case KIND_READER_CONDITIONAL: {
+                enterDepth();
+                ReaderConditional rc = (ReaderConditional) x;
+                dest.writeByte(WireTags.TAG_READER_CONDITIONAL);
+                dest.writeByte(Boolean.TRUE.equals(rc.splicing) ? 1 : 0);
+                writeValue(rc.form, dest);
+                nestingDepth--;
+                return;
+            }
+            case KIND_BYTE_ARRAY:
+                ValueEncoders.writeByteArray(dest, (byte[]) x);
+                return;
+            case KIND_BOOLEAN_ARRAY:
+                ValueEncoders.writeBooleanArray(dest, (boolean[]) x);
+                return;
+            case KIND_SHORT_ARRAY:
+                ValueEncoders.writeShortArray(dest, (short[]) x);
+                return;
+            case KIND_CHAR_ARRAY:
+                ValueEncoders.writeCharArray(dest, (char[]) x);
+                return;
+            case KIND_INT_ARRAY:
+                ValueEncoders.writeIntArray(dest, (int[]) x);
+                return;
+            case KIND_LONG_ARRAY:
+                ValueEncoders.writeLongArray(dest, (long[]) x);
+                return;
+            case KIND_FLOAT_ARRAY:
+                ValueEncoders.writeFloatArray(dest, (float[]) x);
+                return;
+            case KIND_DOUBLE_ARRAY:
+                ValueEncoders.writeDoubleArray(dest, (double[]) x);
+                return;
+            case KIND_OBJECT_ARRAY: {
+                enterDepth();
+                Object[] arr = (Object[]) x;
+                dest.writeByte(WireTags.TAG_OBJECT_ARRAY);
+                dest.writeString(arr.getClass().getName());
+                dest.writeVarInt(arr.length);
+                for (int i = 0, n = arr.length; i < n; i++) {
+                    writeValue(arr[i], dest);
+                }
+                nestingDepth--;
+                return;
+            }
+            default:
+                throw new IllegalArgumentException(
+                        "Unsupported type for canonical serialization: " + x.getClass().getName());
+        }
+    }
+
+    private void writeJavaSetElements(Set<?> set, ByteBuf dest) {
+        int size = set.size();
+        if (size == 0) {
+            return;
+        }
+        if (size == 1) {
+            Iterator<?> it = set.iterator();
+            if (it.hasNext()) {
+                writeValue(it.next(), dest);
+            }
+            return;
+        }
+        ByteBuf scratch = acquireScratch();
+        try {
             long[] slices = new long[size];
             int count = 0;
             for (Object elem : set) {
@@ -230,18 +686,25 @@ public final class CanonicalSerializer {
                 slices[count++] = packSlice(start, end);
             }
             emitSortedSlices(scratch.data, slices, count, dest);
+        } finally {
             releaseScratch();
-        } else {
-            IPersistentSet set = (IPersistentSet) x;
-            int size = set.count();
-            if (size == 0) {
-                return;
+        }
+    }
+
+    private void writePersistentSetElements(IPersistentSet set, ByteBuf dest) {
+        int size = set.count();
+        if (size == 0) {
+            return;
+        }
+        if (size == 1) {
+            ISeq s = RT.seq(set);
+            if (s != null) {
+                writeValue(s.first(), dest);
             }
-            if (size == 1) {
-                writeValue(RT.seq(set).first(), dest);
-                return;
-            }
-            ByteBuf scratch = acquireScratch();
+            return;
+        }
+        ByteBuf scratch = acquireScratch();
+        try {
             long[] slices = new long[size];
             int count = 0;
             for (ISeq s = RT.seq(set); s != null; s = s.next()) {
@@ -254,66 +717,194 @@ public final class CanonicalSerializer {
                 slices[count++] = packSlice(start, end);
             }
             emitSortedSlices(scratch.data, slices, count, dest);
+        } finally {
             releaseScratch();
         }
     }
 
-    private void writeMapEntries(Object x, ByteBuf dest) {
-        if (x instanceof Map) {
-            Map<?, ?> map = (Map<?, ?>) x;
-            int size = map.size();
-            if (size == 0) {
-                return;
-            }
-            if (size == 1) {
-                Map.Entry<?, ?> e = map.entrySet().iterator().next();
+    private void writeIkvMapEntries(IPersistentMap map, ByteBuf dest) {
+        int size = map.count();
+        if (size == 0) {
+            return;
+        }
+        if (size == 1) {
+            ((IKVReduce) map).kvreduce(singleEntryWriter(), dest);
+            return;
+        }
+        ByteBuf scratch = acquireScratch();
+        try {
+            MapKeyCollector collector = new MapKeyCollector(scratch, size);
+            ((IKVReduce) map).kvreduce(collector, null);
+            emitSortedMapEntries(scratch.data, collector.slices, collector.vals, collector.count, dest);
+        } finally {
+            releaseScratch();
+        }
+    }
+
+    private void writeJavaMapEntries(Map<?, ?> map, ByteBuf dest) {
+        int size = map.size();
+        if (size == 0) {
+            return;
+        }
+        if (size == 1) {
+            Iterator<? extends Map.Entry<?, ?>> it = map.entrySet().iterator();
+            if (it.hasNext()) {
+                Map.Entry<?, ?> e = it.next();
                 writeValue(e.getKey(), dest);
                 writeValue(e.getValue(), dest);
-                return;
             }
-            ByteBuf scratch = acquireScratch();
+            return;
+        }
+        ByteBuf scratch = acquireScratch();
+        try {
             long[] slices = new long[size];
+            Object[] vals = new Object[size];
             int count = 0;
             for (Map.Entry<?, ?> e : map.entrySet()) {
                 int start = scratch.pos;
                 writeValue(e.getKey(), scratch);
-                writeValue(e.getValue(), scratch);
                 int end = scratch.pos;
                 if (count == slices.length) {
-                    slices = Arrays.copyOf(slices, slices.length << 1);
+                    int nextLen = slices.length << 1;
+                    slices = Arrays.copyOf(slices, nextLen);
+                    vals = Arrays.copyOf(vals, nextLen);
                 }
-                slices[count++] = packSlice(start, end);
+                slices[count] = packSlice(start, end);
+                vals[count] = e.getValue();
+                count++;
             }
-            emitSortedSlices(scratch.data, slices, count, dest);
+            emitSortedMapEntries(scratch.data, slices, vals, count, dest);
+        } finally {
             releaseScratch();
-        } else {
-            IPersistentMap map = (IPersistentMap) x;
-            int size = map.count();
-            if (size == 0) {
-                return;
+        }
+    }
+
+    private void writePersistentMapEntries(IPersistentMap map, ByteBuf dest) {
+        int size = map.count();
+        if (size == 0) {
+            return;
+        }
+        if (size == 1) {
+            ISeq s = RT.seq(map);
+            if (s != null) {
+                Map.Entry<?, ?> e = (Map.Entry<?, ?>) s.first();
+                writeValue(e.getKey(), dest);
+                writeValue(e.getValue(), dest);
             }
-            if (size == 1) {
-                IMapEntry e = (IMapEntry) RT.seq(map).first();
-                writeValue(e.key(), dest);
-                writeValue(e.val(), dest);
-                return;
-            }
-            ByteBuf scratch = acquireScratch();
+            return;
+        }
+        ByteBuf scratch = acquireScratch();
+        try {
             long[] slices = new long[size];
+            Object[] vals = new Object[size];
             int count = 0;
             for (ISeq s = RT.seq(map); s != null; s = s.next()) {
-                IMapEntry e = (IMapEntry) s.first();
+                Map.Entry<?, ?> e = (Map.Entry<?, ?>) s.first();
                 int start = scratch.pos;
-                writeValue(e.key(), scratch);
-                writeValue(e.val(), scratch);
+                writeValue(e.getKey(), scratch);
                 int end = scratch.pos;
                 if (count == slices.length) {
-                    slices = Arrays.copyOf(slices, slices.length << 1);
+                    int nextLen = slices.length << 1;
+                    slices = Arrays.copyOf(slices, nextLen);
+                    vals = Arrays.copyOf(vals, nextLen);
                 }
-                slices[count++] = packSlice(start, end);
+                slices[count] = packSlice(start, end);
+                vals[count] = e.getValue();
+                count++;
             }
-            emitSortedSlices(scratch.data, slices, count, dest);
+            emitSortedMapEntries(scratch.data, slices, vals, count, dest);
+        } finally {
             releaseScratch();
+        }
+    }
+
+    private final class SingleEntryWriter extends AFn {
+        @Override
+        public Object invoke(Object destObj, Object k, Object v) {
+            ByteBuf dest = (ByteBuf) destObj;
+            writeValue(k, dest);
+            writeValue(v, dest);
+            return dest;
+        }
+    }
+
+    private final class MapKeyCollector extends AFn {
+        final ByteBuf scratch;
+        long[] slices;
+        Object[] vals;
+        int count;
+
+        MapKeyCollector(ByteBuf scratch, int initialSize) {
+            this.scratch = scratch;
+            this.slices = new long[initialSize];
+            this.vals = new Object[initialSize];
+        }
+
+        @Override
+        public Object invoke(Object acc, Object k, Object v) {
+            int start = scratch.pos;
+            writeValue(k, scratch);
+            int end = scratch.pos;
+            if (count == slices.length) {
+                int nextLen = slices.length << 1;
+                slices = Arrays.copyOf(slices, nextLen);
+                vals = Arrays.copyOf(vals, nextLen);
+            }
+            slices[count] = packSlice(start, end);
+            vals[count] = v;
+            count++;
+            return acc;
+        }
+    }
+
+    private void emitSortedMapEntries(byte[] keyData, long[] keySlices, Object[] vals, int count, ByteBuf dest) {
+        if (count == 0) {
+            return;
+        }
+        sortMapEntries(keyData, keySlices, vals, count);
+        int i = 0;
+        while (i < count) {
+            long slice = keySlices[i];
+            int start = (int) (slice >>> 32);
+            int end = (int) slice;
+            int keyLen = end - start;
+
+            int runEnd = i + 1;
+            while (runEnd < count && compareSlices(keyData, slice, keySlices[runEnd]) == 0) {
+                runEnd++;
+            }
+
+            if (runEnd == i + 1) {
+                dest.writeBytes(keyData, start, keyLen);
+                Object val = vals[i];
+                vals[i] = null;
+                writeValue(val, dest);
+            } else {
+                int tiedCount = runEnd - i;
+                ByteBuf valScratch = acquireScratch();
+                try {
+                    long[] valSlices = new long[tiedCount];
+                    for (int t = 0; t < tiedCount; t++) {
+                        int vStart = valScratch.pos;
+                        Object val = vals[i + t];
+                        vals[i + t] = null;
+                        writeValue(val, valScratch);
+                        valSlices[t] = packSlice(vStart, valScratch.pos);
+                    }
+                    sortSlices(valScratch.data, valSlices, tiedCount);
+                    byte[] valData = valScratch.data;
+                    for (int t = 0; t < tiedCount; t++) {
+                        dest.writeBytes(keyData, start, keyLen);
+                        long vs = valSlices[t];
+                        int vStart = (int) (vs >>> 32);
+                        int vEnd = (int) vs;
+                        dest.writeBytes(valData, vStart, vEnd - vStart);
+                    }
+                } finally {
+                    releaseScratch();
+                }
+            }
+            i = runEnd;
         }
     }
 
@@ -327,13 +918,17 @@ public final class CanonicalSerializer {
                 data, (int) (b >>> 32), (int) b);
     }
 
-    private static void emitSortedSlices(byte[] data, long[] slices, int count, ByteBuf dest) {
+    private static void sortSlices(byte[] data, long[] slices, int count) {
         if (count <= 16) {
             insertionSort(data, slices, 0, count);
         } else {
             long[] aux = new long[count];
             mergeSort(data, slices, aux, 0, count);
         }
+    }
+
+    private static void emitSortedSlices(byte[] data, long[] slices, int count, ByteBuf dest) {
+        sortSlices(data, slices, count);
         for (int i = 0; i < count; i++) {
             long slice = slices[i];
             int start = (int) (slice >>> 32);
@@ -379,6 +974,69 @@ public final class CanonicalSerializer {
         }
         if (i < mid) {
             System.arraycopy(aux, i, slices, k, mid - i);
+        }
+    }
+
+    private static void sortMapEntries(byte[] data, long[] slices, Object[] vals, int count) {
+        if (count <= 16) {
+            insertionSortMap(data, slices, vals, 0, count);
+        } else {
+            long[] auxSlices = new long[count];
+            Object[] auxVals = new Object[count];
+            mergeSortMap(data, slices, vals, auxSlices, auxVals, 0, count);
+        }
+    }
+
+    private static void insertionSortMap(byte[] data, long[] slices, Object[] vals, int lo, int hi) {
+        for (int i = lo + 1; i < hi; i++) {
+            long key = slices[i];
+            Object val = vals[i];
+            int j = i - 1;
+            while (j >= lo && compareSlices(data, slices[j], key) > 0) {
+                slices[j + 1] = slices[j];
+                vals[j + 1] = vals[j];
+                j--;
+            }
+            slices[j + 1] = key;
+            vals[j + 1] = val;
+        }
+    }
+
+    private static void mergeSortMap(
+            byte[] data, long[] slices, Object[] vals,
+            long[] auxSlices, Object[] auxVals, int lo, int hi) {
+        int len = hi - lo;
+        if (len <= 16) {
+            insertionSortMap(data, slices, vals, lo, hi);
+            return;
+        }
+        int mid = (lo + hi) >>> 1;
+        mergeSortMap(data, slices, vals, auxSlices, auxVals, lo, mid);
+        mergeSortMap(data, slices, vals, auxSlices, auxVals, mid, hi);
+        if (compareSlices(data, slices[mid - 1], slices[mid]) <= 0) {
+            return;
+        }
+        System.arraycopy(slices, lo, auxSlices, lo, len);
+        System.arraycopy(vals, lo, auxVals, lo, len);
+        int i = lo;
+        int j = mid;
+        int k = lo;
+        while (i < mid && j < hi) {
+            if (compareSlices(data, auxSlices[i], auxSlices[j]) <= 0) {
+                slices[k] = auxSlices[i];
+                vals[k] = auxVals[i];
+                i++;
+            } else {
+                slices[k] = auxSlices[j];
+                vals[k] = auxVals[j];
+                j++;
+            }
+            k++;
+        }
+        if (i < mid) {
+            int rem = mid - i;
+            System.arraycopy(auxSlices, i, slices, k, rem);
+            System.arraycopy(auxVals, i, vals, k, rem);
         }
     }
 }

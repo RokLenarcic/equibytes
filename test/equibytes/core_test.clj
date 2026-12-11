@@ -1,17 +1,49 @@
 (ns equibytes.core-test
   (:require [clojure.test :refer [deftest is testing are]]
             [equibytes.core :as eb])
-  (:import [clojure.lang PersistentQueue Ratio]
-           [java.io ByteArrayOutputStream]
+  (:import [clojure.lang Atom IFn IMeta IObj IPersistentMap IPersistentSet IRecord
+                         MapEntry PersistentQueue Ratio Sequential Symbol Var Volatile]
+           [java.io ByteArrayOutputStream IOException OutputStream Serializable]
            [java.math BigDecimal BigInteger]
+           [java.net URI URL]
            [java.security MessageDigest]
-           [java.time Instant]
-           [java.util ArrayList Arrays Comparator Date HashMap HashSet
-                      LinkedHashMap LinkedHashSet LinkedList TreeMap TreeSet UUID]))
+           [java.sql Timestamp]
+           [java.time DayOfWeek Duration Instant LocalDate LocalDateTime LocalTime
+                      MonthDay OffsetDateTime OffsetTime Period Year YearMonth
+                      ZoneId ZoneOffset ZonedDateTime]
+           [java.util AbstractMap$SimpleEntry ArrayList Arrays Collection Comparator Date
+                      HashMap HashSet LinkedHashMap LinkedHashSet LinkedList List Map
+                      Map$Entry Optional Random Set TreeMap TreeSet UUID]
+           [java.util.concurrent Callable Executors TimeUnit]
+           [java.util.regex Pattern]))
 
 (defrecord RecA [a b])
 (defrecord RecB [a b])
-(deftype CustomType [x y])
+
+(definterface IValPair
+  (getFirst [])
+  (getSecond []))
+
+(defrecord RecPair [x y]
+  IValPair
+  (getFirst [_] x)
+  (getSecond [_] y))
+
+(deftype CustomType [x y]
+  IValPair
+  (getFirst [_] x)
+  (getSecond [_] y))
+
+(deftype CustomTypeB [x y]
+  IValPair
+  (getFirst [_] x)
+  (getSecond [_] y))
+
+(deftype CustomEntry [k v]
+  Map$Entry
+  (getKey [_] k)
+  (getValue [_] v)
+  (setValue [_ _] (throw (UnsupportedOperationException.))))
 
 (defn- bytes=
   ([a b] (Arrays/equals ^bytes (eb/serialize a) ^bytes (eb/serialize b)))
@@ -47,13 +79,22 @@
       'ns/foo 'ns/foo))
 
   (testing "distinct leaf values and tricky boundaries do not collide"
-    (is (all-distinct?
-          [nil false true 0 1 "" "\u0000" \u0000 \a "a" :a 'a
-           :a/b (keyword nil "a/b") (keyword "" "a")
-           (keyword "a/b" "c") (keyword "a" "b/c") "a/b"
-           'a/b (symbol nil "a/b") (symbol "" "a")
-           (symbol "a/b" "c") (symbol "a" "b/c")
-           "\uD800" "\uD801" "\uFFFD"]))))
+    (let [s62-l1 (apply str (repeat 62 "a"))
+          s63-l1 (apply str (repeat 63 "a"))
+          s63-u16 (str (apply str (repeat 62 "a")) "λ")
+          s64-l1 (apply str (repeat 64 "a"))
+          s64-u16 (str (apply str (repeat 63 "a")) "λ")
+          s5000-l1 (apply str (repeat 5000 "é"))
+          s5000-u16-end (str (apply str (repeat 4999 "é")) "λ")]
+      (is (all-distinct?
+            [nil false true 0 1 "" "\u0000" \u0000 \a "a" :a 'a
+             :a/b (keyword nil "a/b") (keyword "" "a")
+             (keyword "a/b" "c") (keyword "a" "b/c") "a/b"
+             'a/b (symbol nil "a/b") (symbol "" "a")
+             (symbol "a/b" "c") (symbol "a" "b/c")
+             "\u00ff" "\u0100" "\uD800" "\uD801" "\uFFFD" "?"
+             s62-l1 s63-l1 s63-u16 s64-l1 s64-u16 s5000-l1 s5000-u16-end
+             (keyword s63-l1 "k") (keyword s63-u16 "k")])))))
 
 (deftest numbers-equivalence-test
   (testing "equivalent numeric values across types serialize identically"
@@ -122,9 +163,18 @@
        (ArrayList. [1 2 3])
        (LinkedList. [1 2 3])
        (subvec [0 1 2 3 4] 1 4)
-       (ArrayList. [(int 1) (short 2) 3N])]
+       (ArrayList. ^Collection (vec [(int 1) (short 2) 3N]))]
 
-      [(first {:a 1}) [:a 1] '(:a 1)]
+      [(first {:a 1})
+       [:a 1]
+       '(:a 1)
+       (Map/entry :a 1)
+       (AbstractMap$SimpleEntry. :a 1)
+       (first (doto (HashMap.) (.put :a 1)))
+       (->CustomEntry :a 1)]
+      [(seq {:a 1}) (seq (doto (HashMap.) (.put :a 1))) [[:a 1]]]
+      [(repeat 3 :x) [:x :x :x] '(:x :x :x)]
+      [(cycle []) [] '()]
       [(seq "abc") [\a \b \c] '(\a \b \c)])))
 
 (defn- custom-any-comparator
@@ -161,7 +211,7 @@
         [(set (range 50))
          (set (reverse (range 50)))
          (into (sorted-set-by rev) (range 50))
-         (LinkedHashSet. (vec (shuffle (range 50))))]
+         (LinkedHashSet. ^Collection (vec (shuffle (range 50))))]
 
         ;; Sets with ==-equivalent values in different orders
         [#{1 1.0} #{1.0 1} (LinkedHashSet. [1 1.0]) (LinkedHashSet. [1.0 1])])))
@@ -174,7 +224,7 @@
             [(set items)
              (set rev-items)
              (LinkedHashSet. items)
-             (LinkedHashSet. rev-items)
+             (LinkedHashSet. ^Collection rev-items)
              (into (sorted-set-by cmp) items)
              (doto (TreeSet. cmp) (.addAll rev-items))])))))
 
@@ -250,6 +300,162 @@
   (testing "records are distinct from plain maps and other record classes"
     (is (all-distinct? [(->RecA 1 2) (->RecB 1 2) {:a 1 :b 2}]))))
 
+(deftest uuid-and-date-time-test
+  (testing "UUIDs serialize canonically"
+    (let [u1 (UUID/fromString "550e8400-e29b-41d4-a716-446655440000")
+          u2 (UUID. (unchecked-long 0x550e8400e29b41d4) (unchecked-long 0xa716446655440000))
+          u3 (UUID/fromString "550e8400-e29b-41d4-a716-446655440001")]
+      (is (bytes= u1 u2))
+      (is (all-distinct? [u1 u3 (str u1)]))))
+
+  (testing "legacy Date / sql.Timestamp / sql.Date / sql.Time share one canonical universe"
+    (are [group] (all-equal? group)
+      [(Date. 1000) (Timestamp. 1000) (java.sql.Date. 1000) (java.sql.Time. 1000)]
+      [(Date. 0) (Timestamp. 0)]
+      [(Date. -1) (Timestamp. -1)]
+      [(Date. -1500) (Timestamp. -1500)]
+      [(Date. Long/MIN_VALUE) (Timestamp. Long/MIN_VALUE)]
+      [(Date. (inc Long/MIN_VALUE)) (Timestamp. (inc Long/MIN_VALUE))]
+      [(Date. Long/MAX_VALUE) (Timestamp. Long/MAX_VALUE)])
+
+    (is (all-distinct?
+          [(Date. 1000)
+           (doto (Timestamp. 1000) (.setNanos 123456))
+           (doto (Timestamp. 1000) (.setNanos 123457))
+           (Date. Long/MIN_VALUE)
+           (doto (Timestamp. Long/MIN_VALUE) (.setNanos 192000001))
+           (Instant/ofEpochMilli 1000)])))
+
+  (testing "java.time value types match their .equals contracts"
+    (are [group] (all-equal? group)
+      [(Instant/ofEpochSecond 1 0) (Instant/ofEpochMilli 1000)]
+      [(LocalDate/of 2026 12 11) (LocalDate/parse "2026-12-11")]
+      [(LocalTime/of 9 30 15 123) (LocalTime/parse "09:30:15.000000123")]
+      [(LocalDateTime/of 2026 12 11 9 30) (LocalDateTime/parse "2026-12-11T09:30:00")]
+      [(OffsetDateTime/parse "2026-01-01T00:00:00Z")
+       (OffsetDateTime/of 2026 1 1 0 0 0 0 ZoneOffset/UTC)]
+      [(OffsetTime/parse "09:30:00+02:00")
+       (OffsetTime/of 9 30 0 0 (ZoneOffset/ofHours 2))]
+      [(ZonedDateTime/parse "2026-01-01T00:00:00Z[UTC]")
+       (ZonedDateTime/of 2026 1 1 0 0 0 0 (ZoneId/of "UTC"))]
+      [(ZoneId/of "Z") ZoneOffset/UTC (ZoneOffset/of "+00:00")]
+      [(Duration/ofSeconds 1 500000000) (Duration/ofMillis 1500)]
+      [(Period/of 1 2 3) (Period/parse "P1Y2M3D")]
+      [(Year/of 2026) (Year/parse "2026")]
+      [(YearMonth/of 2026 12) (YearMonth/parse "2026-12")]
+      [(MonthDay/of 12 11) (MonthDay/parse "--12-11")])
+
+    (is (all-distinct?
+          [(Date. 0)
+           (Instant/ofEpochSecond 0)
+           (LocalDate/of 2026 1 1)
+           (LocalTime/of 0 0)
+           (LocalDateTime/of 2026 1 1 0 0)
+           (OffsetDateTime/parse "2026-01-01T00:00:00Z")
+           (OffsetDateTime/parse "2026-01-01T01:00:00+01:00")
+           (OffsetTime/parse "00:00:00Z")
+           (OffsetTime/parse "01:00:00+01:00")
+           (ZonedDateTime/parse "2026-01-01T00:00:00Z[UTC]")
+           (ZonedDateTime/parse "2026-01-01T00:00:00Z[Z]")
+           (ZonedDateTime/parse "2026-01-01T00:00:00Z[Europe/London]")
+           (ZoneId/of "UTC")
+           ZoneOffset/UTC
+           (Duration/ofSeconds 1)
+           (Period/ofDays 1)
+           (Year/of 2026)
+           (YearMonth/of 2026 1)
+           (MonthDay/of 1 1)]))))
+
+(deftest enum-pattern-uri-class-var-edn-test
+  (testing "Enums (including constants with anonymous subclasses like TimeUnit)"
+    (are [a b] (bytes= a b)
+      DayOfWeek/MONDAY DayOfWeek/MONDAY
+      TimeUnit/SECONDS TimeUnit/SECONDS)
+    (is (all-distinct? [DayOfWeek/MONDAY DayOfWeek/TUESDAY TimeUnit/SECONDS TimeUnit/MILLISECONDS
+                        "MONDAY" :MONDAY])))
+
+  (testing "Regex Patterns"
+    (are [a b] (bytes= a b)
+      #"abc" #"abc"
+      #"abc" (Pattern/compile "abc")
+      (Pattern/compile "abc" Pattern/CASE_INSENSITIVE)
+      (Pattern/compile "abc" Pattern/CASE_INSENSITIVE))
+    (is (all-distinct? [#"abc" #"(?i)abc" (Pattern/compile "abc" Pattern/CASE_INSENSITIVE) "abc"])))
+
+  (testing "URIs canonicalize to match java.net.URI.equals"
+    (are [a b] (and (= a b) (bytes= a b))
+      (URI. "HTTP://EXAMPLE.COM/Foo%2fbar?q=a%3db#Frag%2a")
+      (URI. "http://example.com/Foo%2Fbar?q=a%3Db#Frag%2A")
+
+      (URI. "http://[2001:DB8::1]/a")
+      (URI. "http://[2001:db8::1]/a")
+
+      (URI. "MAILTO:User@Example.COM")
+      (URI. "mailto:User@Example.COM")
+
+      (URI. "/a/b%2fc")
+      (URI. "/a/b%2Fc")
+
+      (URI. "FOO://my_reg%2fa/x")
+      (URI. "foo://my_reg%2Fa/x")
+
+      (URI. "file:///tmp")
+      (URI. "file:/tmp"))
+
+    (is (all-distinct?
+          [(URI. "http://example.com/Foo")
+           (URI. "http://example.com/foo")
+           (URI. "http://example.com")
+           (URI. "http://example.com/")
+           (URI. "http://example.com:80")
+           (URI. "http://example.com/a%2Fb")
+           (URI. "http://example.com/a/b")
+           (URI. "file:/tmp")
+           "http://example.com"])))
+
+  (testing "Class, Var, TaggedLiteral, and ReaderConditional"
+    (are [a b] (bytes= a b)
+      String String
+      Long/TYPE Long/TYPE
+      #'clojure.core/inc #'clojure.core/inc
+      (tagged-literal 'my/tag {:a 1 :b 2}) (tagged-literal 'my/tag {:b 2 :a 1})
+      (reader-conditional '(:clj 1 :cljs 2) false) (reader-conditional [:clj 1 :cljs 2] false))
+
+    (is (all-distinct?
+          [String Long Long/TYPE (class (byte-array 0)) "java.lang.String"
+           #'clojure.core/inc #'clojure.core/dec 'clojure.core/inc :clojure.core/inc
+           (tagged-literal 'my/tag {:a 1}) (tagged-literal 'other/tag {:a 1}) ['my/tag {:a 1}]
+           (reader-conditional '(:clj 1) false) (reader-conditional '(:clj 1) true) '(:clj 1)]))))
+
+(deftest arrays-test
+  (testing "all Java array types serialize canonically by content"
+    (are [a b] (bytes= a b)
+      (byte-array [1 2 3]) (byte-array [1 2 3])
+      (boolean-array [true false]) (boolean-array [true false])
+      (short-array [1 2 3]) (short-array [1 2 3])
+      (char-array [\a \b]) (char-array [\a \b])
+      (int-array [1 2 3]) (int-array [1 2 3])
+      (long-array [1 2 3]) (long-array [1 2 3])
+      (float-array [0.0 Float/NaN 1.5])
+      (float-array [(float -0.0) (Float/intBitsToFloat 0x7fc00001) 1.5])
+      (double-array [0.0 ##NaN 1.5])
+      (double-array [-0.0 (Double/longBitsToDouble 0x7ff8000000000001) 1.5])
+      (object-array [{:a 1 :b 2} 0.1M]) (object-array [{:b 2 :a 1} 1/10])
+      (into-array String ["a" "b"]) (into-array String ["a" "b"])
+      (into-array [(int-array [1 2]) (int-array [3 4])])
+      (into-array [(int-array [1 2]) (int-array [3 4])])))
+
+  (testing "arrays of different component types and Clojure vectors do not collide"
+    (is (all-distinct?
+          [(byte-array [1 2]) (short-array [1 2]) (int-array [1 2]) (long-array [1 2])
+           (float-array [1 2]) (double-array [1 2]) (object-array [1 2])
+           (into-array Number [1 2]) [1 2]]))
+
+    (is (all-distinct?
+          [(byte-array 0) (boolean-array 0) (short-array 0) (char-array 0)
+           (int-array 0) (long-array 0) (float-array 0) (double-array 0)
+           (object-array 0) (make-array String 0) []]))))
+
 (deftest metadata-test
   (testing "metadata is ignored by default"
     (are [a b] (bytes= a b)
@@ -260,7 +466,7 @@
       (with-meta (->RecA 1 2) {:m 1}) (->RecA 1 2)))
 
   (testing "metadata is included and canonicalized when :include-meta? is true"
-    (let [opts {:include-meta? true}]
+    (let [opts (eb/options {:include-meta? true})]
       (are [group] (all-equal? group opts)
         [(with-meta [1 2] {:a 1 :b 2})
          (with-meta '(1 2) {:b 2 :a 1})]
@@ -275,7 +481,127 @@
              (with-meta [1 2] {:a 2})
              [{:a 1} [1 2]]
              (with-meta [1 2] (with-meta {:a 1} {:meta-of-meta true}))]
-            opts)))))
+            opts))
+
+      ;; Interned Vars carry :ns Namespace metadata; :include-meta? must ignore IReference Var metadata
+      (is (bytes= #'clojure.core/inc #'clojure.core/inc opts))
+      (is (bytes= [#'clojure.core/inc] [#'clojure.core/inc] opts))
+      ;; Unsupported IMeta values still fail cleanly on their own type (not on their metadata)
+      (is (thrown-with-msg? IllegalArgumentException #"clojure\.lang\.Atom"
+            (eb/serialize (atom 1 :meta {:ns *ns*}) opts))))))
+
+(deftest custom-encoders-test
+  (testing "ad-hoc :encoders map and compiled eb/options produce identical results"
+    (let [raw-opts {:encoders {CustomType (fn [^CustomType c] [(.-x c) (.-y c)])
+                               CustomTypeB (fn [^CustomTypeB c] [(.-x c) (.-y c)])}}
+          compiled-opts (eb/options raw-opts)
+          c1 (->CustomType 1 {:a 1 :b 2})
+          c2 (->CustomType 1.0 {:b 2 :a 1})
+          cb (->CustomTypeB 1 {:a 1 :b 2})]
+      (is (and (Arrays/equals (eb/serialize c1 raw-opts) (eb/serialize c1 compiled-opts))
+               (bytes= c1 c2 raw-opts)
+               (bytes= c1 c2 compiled-opts)))
+      ;; Distinct custom types and plain vectors never collide
+      (is (all-distinct? [c1 cb [1 {:a 1 :b 2}]] compiled-opts))))
+
+  (testing "interface/superclass matching and exact > superclass > interface precedence"
+    (let [iface-opts (eb/options {:encoders {IValPair (fn [^IValPair p] [(.getFirst p) (.getSecond p)])}})
+          prec-opts (eb/options {:encoders {IValPair (fn [^IValPair p] [:iface (.getFirst p)])
+                                            CustomType (fn [^CustomType c] [:exact (.-x c)])}})]
+      ;; Both CustomType and CustomTypeB match IValPair -> same matched class tag -> equal bytes
+      (is (bytes= (->CustomType 1 :a) (->CustomTypeB 1.0 :a) iface-opts))
+      ;; Exact match on CustomType wins over IValPair
+      (is (not (bytes= (->CustomType 1 :a) (->CustomTypeB 1 :a) prec-opts)))))
+
+  (testing "custom encoders work for Volatile, Optional, and custom Map$Entry subtypes, while IMeta records ignore them"
+    (let [opts (eb/options {:encoders {Volatile deref
+                                       Optional #(if (.isPresent ^Optional %) [:some (.get ^Optional %)] [:none])
+                                       CustomEntry (fn [^CustomEntry e] [(.getKey e) (.getValue e)])
+                                       IValPair (fn [^IValPair p] [(.getFirst p) (.getSecond p)])}})
+          custom-pmap-encoders (let [m {CustomType (fn [^CustomType c] [(.-x c) (.-y c)])}]
+                                 (reify IPersistentMap
+                                   (count [_] (count m))
+                                   (seq [_] (seq m))))]
+      (is (bytes= (volatile! {:a 1 :b 2}) (volatile! {:b 2 :a 1}) opts))
+      (is (not (bytes= (volatile! 1) 1 opts)))
+      (is (bytes= (Optional/of 1) (Optional/of 1.0) opts))
+      (is (all-distinct? [(Optional/of 1) (Optional/empty) [:some 1] [:none]] opts))
+      ;; Custom Map$Entry subtype overrides default Map$Entry encoding and stays distinct from [:a 1]
+      (is (bytes= (->CustomEntry :a 1) (->CustomEntry :a 1.0) opts))
+      (is (not (bytes= (->CustomEntry :a 1) [:a 1] opts)))
+      (is (bytes= (Map/entry :a 1) [:a 1] opts))
+      ;; defrecord implementing IValPair is IMeta -> uses built-in record encoding, not custom IValPair encoder
+      (is (bytes= (->RecPair 1 2) (->RecPair 1.0 2) opts))
+      (is (Arrays/equals (eb/serialize (->RecPair 1 2)) (eb/serialize (->RecPair 1 2) opts)))
+      ;; Non-java.util.Map IPersistentMap accepted as :encoders map
+      (is (bytes= (->CustomType 1 2) (->CustomType 1.0 2N) {:encoders custom-pmap-encoders}))))
+
+  (testing "disallowed encoder keys (primitives, arrays, IMeta, dates, built-ins, standard collections, broad interfaces) fail clearly"
+    (are [cls] (thrown? IllegalArgumentException (eb/options {:encoders {cls (constantly :x)}}))
+      Long/TYPE
+      Boolean/TYPE
+      (class (byte-array 0))
+      (class (object-array 0))
+      (class (into-array String []))
+      IMeta
+      IObj
+      Atom
+      RecA
+      Symbol
+      Var
+      clojure.lang.PersistentVector
+      Date
+      Timestamp
+      java.sql.Date
+      Instant
+      LocalDate
+      ZoneId
+      ZoneOffset
+      String
+      Long
+      Number
+      BigInteger
+      BigDecimal
+      Ratio
+      clojure.lang.Keyword
+      UUID
+      Pattern
+      URI
+      Class
+      Enum
+      DayOfWeek
+      Object
+      Serializable
+      Comparable
+      IFn
+      IRecord
+      Sequential
+      Map
+      Set
+      List
+      Map$Entry
+      MapEntry
+      HashMap
+      ArrayList
+      HashSet
+      AbstractMap$SimpleEntry))
+
+  (testing "invalid options, encoder configs, and cyclic/self-returning encoders fail clearly"
+    (is (identical? (eb/options nil) (eb/options {})))
+    (let [compiled (eb/options {:include-meta? true})]
+      (is (identical? compiled (eb/options compiled))))
+
+    (are [expr] (thrown? IllegalArgumentException (expr))
+      #(eb/options :not-a-map)
+      #(eb/options {:include-meta true})
+      #(eb/options {:encoders [:not-a-map]})
+      #(eb/options {:encoders {:not-a-class identity}})
+      #(eb/options {:encoders {CustomType "not-a-fn"}})
+      #(eb/serialize [1 2] :not-opts)
+      #(eb/serialize [1 2] {:include-meta true})
+      #(eb/serialize [1 2] {:encoders [:not-a-map]})
+      #(eb/serialize (->CustomType 1 2) {:encoders {CustomType identity}})
+      #(eb/serialize (->CustomType 1 2) {:encoders {CustomType (fn [x] [x])}}))))
 
 (deftest framing-non-collision-test
   (testing "structurally distinct values never collide"
@@ -288,9 +614,11 @@
            "abc" (seq "abc")]))))
 
 (deftest write-to-sinks-test
-  (let [sample {:a [1 0.1M (with-meta 'sym {:m 1})]
+  (let [sample {:a [1 0.1M (with-meta 'sym {:m 1}) (->CustomType 1 :x)]
                 :b #{:x :y}
-                :c (->RecA 1 2)}]
+                :c (->RecA 1 2)
+                :d (byte-array [9 8 7])}
+        enc {CustomType (fn [^CustomType c] [(.-x c) (.-y c)])}]
     (are [opts] (let [expected (eb/serialize sample opts)
                       baos (ByteArrayOutputStream.)
                       md (MessageDigest/getInstance "SHA-256")
@@ -300,19 +628,288 @@
                   (eb/write-to md sample opts)
                   (and (Arrays/equals expected (.toByteArray baos))
                        (Arrays/equals expected-hash (.digest md))))
-      nil
-      {:include-meta? false}
-      {:include-meta? true}))
+      {:encoders enc}
+      (eb/options {:encoders enc})
+      (eb/options {:include-meta? true :encoders enc})))
+
+  (testing "multi-chunk streaming (>16 KiB) matches serialize byte-for-byte in bounded chunks"
+    (let [big-ascii (apply str (repeat 40000 "a"))
+          big-utf8 (apply str (repeat 12000 "λ🚀"))
+          big-bytes (byte-array 40000 (mapv unchecked-byte (range 40000)))
+          big-booleans (boolean-array 25000 (mapv even? (range 25000)))
+          big-shorts (short-array 15000 (mapv unchecked-short (range 15000)))
+          big-chars (char-array 15000 (mapv #(char (mod % 128)) (range 15000)))
+          big-ints (int-array 10000 (range 10000))
+          big-longs (long-array 5000 (range 5000))
+          big-floats (float-array 10000 (mapv float (range 10000)))
+          big-doubles (double-array 5000 (mapv double (range 5000)))
+          large-map {:z big-ascii :a big-longs :m big-utf8 :b (range 6000)}
+          tied-map-1 {1 big-ascii, 1.0 big-utf8}
+          tied-map-2 {1.0 big-utf8, 1 big-ascii}]
+      (are [v] (let [expected (eb/serialize v)
+                     baos (ByteArrayOutputStream.)
+                     md (MessageDigest/getInstance "SHA-256")
+                     expected-hash (.digest (doto (MessageDigest/getInstance "SHA-256")
+                                              (.update expected)))]
+                 (eb/write-to baos v)
+                 (eb/write-to md v)
+                 (and (Arrays/equals expected (.toByteArray baos))
+                      (Arrays/equals expected-hash (.digest md))))
+        big-ascii
+        big-utf8
+        (str (apply str (repeat 20000 "a")) "λ")
+        (apply str (repeat 63 "a"))
+        (str (apply str (repeat 62 "a")) "λ")
+        (keyword (str (apply str (repeat 62 "a")) "λ") "k")
+        big-bytes
+        big-booleans
+        big-shorts
+        big-chars
+        big-ints
+        big-longs
+        big-floats
+        big-doubles
+        large-map
+        (->RecA big-ascii big-longs)
+        tied-map-1)
+
+      ;; Colliding-key map still canonicalizes identically across insertion orders
+      (is (bytes= tied-map-1 tied-map-2))
+
+      ;; Verify bounded streaming chunks on a large map with large values
+      (let [chunks (atom [])
+            out (proxy [OutputStream] []
+                  (write
+                    ([b] (swap! chunks conj 1))
+                    ([b off len] (swap! chunks conj len))))]
+        (eb/write-to out large-map)
+        (is (> (count @chunks) 2))
+        (is (every? #(<= % 16384) @chunks)))))
+
+  (testing "IOException from OutputStream propagates unwrapped"
+    (let [failing-out (proxy [OutputStream] []
+                        (write
+                          ([_b] (throw (IOException. "disk full")))
+                          ([_b _off _len] (throw (IOException. "disk full")))))]
+      (is (thrown-with-msg? IOException #"disk full"
+            (eb/write-to failing-out {:a 1})))))
 
   (testing "unsupported sink throws IllegalArgumentException"
-    (is (thrown? IllegalArgumentException (eb/write-to :not-a-sink [1 2])))))
+    (is (thrown? IllegalArgumentException (eb/write-to :not-a-sink [1 2])))
+    (is (thrown-with-msg? IllegalArgumentException #"null" (eb/write-to nil [1 2])))))
+
+(deftest fallback-clojure-interfaces-and-cycles-test
+  (testing "non-java.util IPersistentMap, IPersistentSet, and non-Iterable Sequential match standard equivalents"
+    (let [backing-map {:b 2 :a 1}
+          custom-pmap (reify IPersistentMap
+                        (count [_] (count backing-map))
+                        (seq [_] (seq backing-map)))
+          backing-set #{:b :a}
+          custom-pset (reify IPersistentSet
+                        (count [_] (count backing-set))
+                        (seq [_] (seq backing-set)))
+          custom-seq (reify Sequential
+                       clojure.lang.Seqable
+                       (seq [_] (seq [1 2 3])))]
+      (are [a b] (bytes= a b)
+        custom-pmap {:a 1 :b 2}
+        custom-pset #{:a :b}
+        custom-seq [1 2 3])))
+
+  (testing "cyclic structures, infinite seqs, invalid Ratio/BigDecimal, and bare markers throw IllegalArgumentException"
+    (let [cyclic-list (ArrayList.)
+          cyclic-arr (object-array 1)
+          bare-record (reify IRecord)
+          bare-sequential (reify Sequential)]
+      (.add cyclic-list cyclic-list)
+      (aset cyclic-arr 0 cyclic-arr)
+      (are [v] (thrown? IllegalArgumentException (eb/serialize v))
+        cyclic-list
+        cyclic-arr
+        bare-record
+        bare-sequential
+        (cycle [1 2])
+        (iterate inc 0)
+        (repeat :x)
+        (Ratio. BigInteger/ONE BigInteger/ZERO)
+        (Ratio. BigInteger/ZERO BigInteger/ZERO)
+        (BigDecimal. BigInteger/ONE Integer/MIN_VALUE)
+        (BigDecimal. BigInteger/TEN Integer/MIN_VALUE)
+        (BigDecimal. (.shiftLeft BigInteger/ONE 100) Integer/MIN_VALUE))
+      (is (thrown? IllegalArgumentException
+            (eb/write-to (ByteArrayOutputStream.) (repeat :x)))))))
+
+(deftest golden-wire-format-test
+  (let [hex (fn [^bytes bs]
+              (apply str (map #(format "%02x" (bit-and 0xff %)) bs)))]
+    (is (= {:nil "00"
+            :false "01"
+            :true "02"
+            :zero "030100"
+            :neg-one "0301ff"
+            :int-128 "03020080"
+            :tenth "040101010a"
+            :pos-inf "05"
+            :nan "07"
+            :char-a "080061"
+            :str-hi "09046869"
+            :str-lambda "090303bb"
+            :kw "0a056e73026b"
+            :sym "0b056e730273"
+            :vec "0c030101030102ff"
+            :map "0e0a0002610301010a000262030102ff"
+            :set "0d0a0002610a000262ff"
+            :uuid "11550e8400e29b41d4a716446655440000"
+            :bytes "2703010203"}
+           (update-vals
+             {:nil nil
+              :false false
+              :true true
+              :zero 0
+              :neg-one -1
+              :int-128 128
+              :tenth 0.1
+              :pos-inf ##Inf
+              :nan ##NaN
+              :char-a \a
+              :str-hi "hi"
+              :str-lambda "λ"
+              :kw :ns/k
+              :sym 'ns/s
+              :vec [1 2]
+              :map {:b 2 :a 1}
+              :set #{:b :a}
+              :uuid (UUID/fromString "550e8400-e29b-41d4-a716-446655440000")
+              :bytes (byte-array [1 2 3])}
+             (comp hex eb/serialize))))))
+
+(deftest randomized-equivalence-property-test
+  (let [rng (Random. 42)
+        cmp (custom-any-comparator)
+        gen-leaf (fn []
+                   (case (.nextInt rng 9)
+                     0 nil
+                     1 (.nextBoolean rng)
+                     2 (- (.nextInt rng 200) 100)
+                     3 (/ (inc (.nextInt rng 9)) 10)
+                     4 (nth ["a" "café" "λ🚀" "" (apply str (repeat 70 "x"))] (.nextInt rng 5))
+                     5 (nth [:a :b :ns/k :z] (.nextInt rng 4))
+                     6 (nth ['s 'ns/s] (.nextInt rng 2))
+                     7 (nth [\a \λ] (.nextInt rng 2))
+                     8 (Date. (long (.nextInt rng 100000)))))
+        gen-val (fn gen-val [depth]
+                  (if (or (<= depth 0) (< (.nextInt rng 10) 4))
+                    (gen-leaf)
+                    (case (.nextInt rng 4)
+                      0 (vec (repeatedly (.nextInt rng 5) #(gen-val (dec depth))))
+                      1 (set (repeatedly (.nextInt rng 5) #(gen-val (dec depth))))
+                      2 (into {} (repeatedly (.nextInt rng 5)
+                                             #(vector (gen-val (dec depth)) (gen-val (dec depth)))))
+                      3 (->RecA (gen-val (dec depth)) (gen-val (dec depth))))))
+        rewrite (fn rewrite [v]
+                  (let [maybe-meta (fn [x]
+                                     (if (and (instance? IObj x) (.nextBoolean rng))
+                                       (with-meta x {:rand (.nextInt rng 1000)})
+                                       x))]
+                    (cond
+                      (integer? v)
+                      (let [l (long v)]
+                        (case (.nextInt rng 5)
+                          0 l
+                          1 (bigint l)
+                          2 (double l)
+                          3 (BigDecimal/valueOf l)
+                          4 (Ratio. (BigInteger/valueOf (* 2 l)) (BigInteger/valueOf 2))))
+
+                      (instance? Ratio v)
+                      (let [^Ratio r v]
+                        (if (and (= (.denominator r) BigInteger/TEN) (.nextBoolean rng))
+                          (BigDecimal. (.numerator r) 1)
+                          (double v)))
+
+                      (instance? Date v)
+                      (Timestamp. (.getTime ^Date v))
+
+                      (instance? RecA v)
+                      (maybe-meta (map->RecA (into {} (shuffle (map (fn [[k x]] [k (rewrite x)]) v)))))
+
+                      (map? v)
+                      (let [entries (shuffle (mapv (fn [[k x]] [(rewrite k) (rewrite x)]) v))]
+                        (maybe-meta
+                          (case (.nextInt rng 4)
+                            0 (into {} entries)
+                            1 (into (sorted-map-by cmp) entries)
+                            2 (reduce (fn [^LinkedHashMap m [k x]] (.put m k x) m) (LinkedHashMap.) entries)
+                            3 (reduce (fn [^TreeMap m [k x]] (.put m k x) m) (TreeMap. cmp) entries))))
+
+                      (set? v)
+                      (let [elems (shuffle (mapv rewrite v))]
+                        (maybe-meta
+                          (case (.nextInt rng 4)
+                            0 (set elems)
+                            1 (into (sorted-set-by cmp) elems)
+                            2 (LinkedHashSet. ^Collection elems)
+                            3 (doto (TreeSet. cmp) (.addAll elems)))))
+
+                      (vector? v)
+                      (let [elems (mapv rewrite v)]
+                        (maybe-meta
+                          (case (.nextInt rng 4)
+                            0 elems
+                            1 (apply list elems)
+                            2 (lazy-seq elems)
+                            3 (ArrayList. ^Collection elems))))
+
+                      :else (maybe-meta v))))]
+    (dotimes [_ 80]
+      (let [v1 (gen-val 3)
+            v2 (rewrite v1)
+            b1 (eb/serialize v1)
+            b2 (eb/serialize v2)
+            baos (ByteArrayOutputStream.)
+            md (MessageDigest/getInstance "SHA-256")
+            expected-hash (.digest (doto (MessageDigest/getInstance "SHA-256") (.update b1)))]
+        (eb/write-to baos v2)
+        (eb/write-to md v2)
+        (is (Arrays/equals b1 b2) (str "Mismatch for " (pr-str v1) " vs " (pr-str v2)))
+        (is (Arrays/equals b1 (.toByteArray baos)))
+        (is (Arrays/equals expected-hash (.digest md)))))))
+
+(deftest concurrent-compiled-options-test
+  (let [opts (eb/options {:encoders {CustomType (fn [^CustomType c] [(.-x c) (.-y c)])
+                                     IValPair (fn [^IValPair p] [:pair (.getFirst p) (.getSecond p)])
+                                     CustomEntry (fn [^CustomEntry e] [(.getKey e) (.getValue e)])}})
+        sample {:a (->CustomType 1 "hello")
+                :b (->CustomTypeB 2 "λ🚀")
+                :c (->CustomEntry :k 0.1M)
+                :d (->RecPair 3 4)
+                :e #{1 2 3}}
+        expected (eb/serialize sample opts)
+        pool (Executors/newFixedThreadPool 8)]
+    (try
+      (let [futs (mapv (fn [_]
+                         (.submit pool ^Callable
+                                  (fn []
+                                    (dotimes [_ 50]
+                                      (assert (Arrays/equals expected (eb/serialize sample opts))))
+                                    true)))
+                       (range 8))]
+        (is (every? true? (map #(.get ^java.util.concurrent.Future %) futs))))
+      (finally
+        (.shutdownNow pool)))))
 
 (deftest unsupported-types-test
-  (testing "unresolved and custom types fail clearly with IllegalArgumentException"
+  (testing "mutable, identity, and unsupported types fail clearly with IllegalArgumentException"
     (are [v] (thrown? IllegalArgumentException (eb/serialize v))
       (->CustomType 1 2)
-      (Date.)
-      (Instant/now)
-      (UUID/randomUUID)
-      (byte-array [1 2 3])
+      (atom 1)
+      (volatile! 1)
+      (ref 1)
+      (agent 1)
+      (delay 1)
+      (promise)
+      (Optional/of 1)
+      (Optional/empty)
+      (URL. "https://example.com")
+      (Var/create 42)
       inc)))

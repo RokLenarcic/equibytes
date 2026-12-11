@@ -17,7 +17,7 @@ Unlike general-purpose serializers such as Nippy, Equibytes canonicalizes values
   - Output MUST be independent of insertion/iteration order and concrete implementation (`hash-map`, `array-map`, `sorted-map`, `java.util.Map`, `java.util.SortedMap`; `hash-set`, `sorted-set`, `java.util.Set`, `java.util.SortedSet`). Nested unordered collections must also serialize canonically.
   - **Do not use `Comparable` or Clojure's `compare` for ordering:** Collections may contain `nil`, non-`Comparable` values (such as maps or sets), or heterogeneous types, and sorted maps/sets (both Clojure and Java `SortedMap`/`SortedSet`) may carry custom comparators handling `nil`, mixed types, or non-canonical orders. Never trust a sorted collection's iteration order as canonical; order purely on serialized representations (e.g., unsigned lexicographical ordering of each element's or entry's canonical bytes).
 - **Sequential collections:**
-  - Vectors, lists, seqs, queues, `MapEntry`, `java.util.List`, etc. that compare equal under `=` (e.g. `[1 2]`, `'(1 2)`, `(first {1 2})`, `(ArrayList. [1 2])`) MUST produce identical bytes.
+  - Vectors, lists, seqs, queues, `MapEntry`, `java.util.Map$Entry`, `java.util.List`, etc. that compare equal under `=` (e.g. `[1 2]`, `'(1 2)`, `(first {1 2})`, `(Map/entry 1 2)`, `(ArrayList. [1 2])`) MUST produce identical bytes. Known-infinite Clojure sequences (`Cycle`, `Iterate`, infinite `Repeat`) fail with `IllegalArgumentException`.
 - **Records (`defrecord` / `clojure.lang.IRecord`):**
   - MUST be distinguished from plain maps (detect `IRecord` before generic `Map`).
   - Encode both the concrete record class identity (e.g. class name) and its canonicalized map entries so `(->Foo 1)`, `(->Bar 1)`, and `{:a 1}` stay distinct, while equal records (including extra `assoc`'d keys in different insertion orders) serialize identically.
@@ -29,22 +29,32 @@ Unlike general-purpose serializers such as Nippy, Equibytes canonicalizes values
 - **Metadata (`meta`):**
   - Ignored by default (matching Clojure `=`).
   - Support an opt-in configuration knob allowing callers to include metadata in the canonical output (recursively canonicalized, treating `nil` metadata the same as absent metadata).
-- **Other / Unresolved types:**
-  - Handling of `deftype` (`IType`), dates/instants, UUIDs, byte/primitive arrays, and other custom Java/Clojure types is intentionally left unresolved for now.
-  - Do not blindly reflect over `deftype` fields (private/mutable cache fields and custom `equals` implementations can violate equality preservation).
-  - Fail clearly on unsupported types rather than emitting ambiguous bytes, and expect to add an explicit extensibility mechanism later if needed.
+- **Additional built-in Java & Clojure value types:**
+  - `java.util.UUID` (128-bit `msb`/`lsb`).
+  - **Dates & time (two separate universes):**
+    - Legacy `java.util.Date` universe (`Date`, `java.sql.Timestamp`, `java.sql.Date`, `java.sql.Time`) shares one tag encoded as `(epochSecond, nano)` (resolving Java's asymmetric `Date.equals(Timestamp)` while preserving sub-millisecond `Timestamp` nanos).
+    - `java.time` universe (`Instant`, `LocalDate`, `LocalTime`, `LocalDateTime`, `OffsetDateTime`, `OffsetTime`, `ZonedDateTime`, `ZoneId`/`ZoneOffset`, `Duration`, `Period`, `Year`, `YearMonth`, `MonthDay`) keeps separate tags matching each type's `.equals` contract (and stays distinct from `java.util.Date`).
+  - `java.lang.Enum` (by `getDeclaringClass().getName()` + `name()`), `java.util.regex.Pattern` (`pattern` + `flags`), `java.net.URI` (canonicalized to match `URI.equals`: lowercased scheme/host and uppercased `%XX` hex escapes on raw components; `java.net.URL` remains unsupported), `java.lang.Class`, interned `clojure.lang.Var` (non-interned vars fail), `clojure.lang.TaggedLiteral`, and `clojure.lang.ReaderConditional`.
+  - **Java arrays:** All 8 primitive array types (`byte[]`, `boolean[]`, `short[]`, `char[]`, `int[]`, `long[]`, `float[]`, `double[]`, normalizing `-0.0` and `NaN` in float/double arrays) plus `Object[]` (tagged with array class name and recursively canonicalizing elements). Arrays are content-encoded and kept distinct from Clojure sequentials and across component types.
+- **Extensibility & Unsupported types:**
+  - Custom types (`deftype`, domain Java classes, user interfaces, custom `Map$Entry` subtypes, `Volatile`, `Optional`, etc.) are supported via explicit per-call `:encoders {Class (fn [x] canonical-value)}` in `opts` or a pre-compiled `(equibytes.core/options opts)` backed by `ClassValue`. No global protocol registry.
+  - Custom encoders resolve in deterministic `exact class -> superclass -> BFS interface` order and emit a dedicated custom tag + matched class/interface name + recursively canonicalized projection.
+  - Registering custom encoders for primitives, arrays, `IMeta` types, dates, built-in scalars/value types, standard JDK/Clojure collections, and broad structural interfaces (`Object`, `IFn`, `Comparable`, `Map`, `List`, `Set`, `Map$Entry`, etc.) is disallowed and throws `IllegalArgumentException`.
+  - Mutable/reference types (`Atom`, `Ref`, `Agent`, `Volatile`, `Delay`, `Future`, `Promise`), `Optional*`, `java.net.URL`, plain `deftype`s, and functions remain unsupported by default and fail clearly with `IllegalArgumentException`. Do not blindly reflect over `deftype` fields.
 
 ## Architecture & Performance
 
-- **Clojure + Java:** Java may be used alongside Clojure where it meaningfully improves throughput, allocation overhead, or byte-level manipulation (e.g., buffer writing, fast rational normalization, unsigned byte comparison/sorting). If Java sources are added, wire compilation into `deps.edn` and `build.clj`.
-- **Public API namespace:** `equibytes.core` (`src/equibytes/core.clj`).
+- **Clojure + Java:** Core serialization lives in `java/equibytes/` (`ByteBuf`, `NumberEncoder`, `ValueEncoders`, `SerializerOptions`, `CanonicalSerializer`) using O(1) `ClassValue` + `tableswitch` dispatch (avoiding linear `instanceof` fanout), depth-indexed scratch buffers, and vectorized `Arrays.compareUnsigned` slice sorting. Java sources compile with `--release 11` via `build.clj` into `target/classes`.
+- **Public API namespace:** `equibytes.core` (`src/equibytes/core.clj`) — `serialize`, `write-to`, `options`.
 - **Tests:** Live under `test/equibytes/`.
 
 ## Development Commands
 
 ```sh
-clojure -X:test       # Run tests
-clojure -T:build ci   # Run tests and build the JAR
+clojure -T:build javac  # Compile Java sources into target/classes
+clojure -T:build test   # Compile Java sources and run tests
+clojure -X:test         # Run tests (expects compiled target/classes)
+clojure -T:build ci     # Run tests and build the JAR
 ```
 
 ## Testing Guidelines

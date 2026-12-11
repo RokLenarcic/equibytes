@@ -8,6 +8,7 @@
 (def class-dir "target/classes")
 
 (defn javac "Compile Java sources." [opts]
+  (b/delete {:path class-dir})
   (b/javac {:src-dirs ["java"]
             :class-dir class-dir
             :basis (b/create-basis {:project "deps.edn"})
@@ -22,7 +23,6 @@
 (defn ci "Run the tests and build the JAR." [opts]
   (-> opts
       (assoc :lib lib :version version :src-dirs ["src"])
-      test
       bb/clean
-      javac
+      test
       bb/jar))
