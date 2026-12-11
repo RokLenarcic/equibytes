@@ -122,6 +122,20 @@ public final class CanonicalSerializer {
     private static final int MAX_NESTING_DEPTH = 1024;
     private static final int MAX_RETAINED_SCRATCH = 65_536;
 
+    private static final ClassValue<byte[]> RECORD_HEADER = new ClassValue<>() {
+        @Override
+        protected byte[] computeValue(Class<?> cls) {
+            return ByteBuf.encodeTaggedString(WireTags.TAG_RECORD, cls.getName());
+        }
+    };
+
+    private static final ClassValue<byte[]> OBJECT_ARRAY_HEADER = new ClassValue<>() {
+        @Override
+        protected byte[] computeValue(Class<?> cls) {
+            return ByteBuf.encodeTaggedString(WireTags.TAG_OBJECT_ARRAY, cls.getName());
+        }
+    };
+
     static final ClassValue<Integer> BUILTIN_KIND = new ClassValue<>() {
         @Override
         protected Integer computeValue(Class<?> cls) {
@@ -362,8 +376,7 @@ public final class CanonicalSerializer {
                 throw new IllegalArgumentException(
                         "Custom encoder for " + h.customTypeId + " returned the input object itself");
             }
-            dest.writeByte(WireTags.TAG_CUSTOM);
-            dest.writeString(h.customTypeId);
+            dest.writeBytes(h.customHeader, 0, h.customHeader.length);
             enterDepth();
             writeValue(projected, dest);
             nestingDepth--;
@@ -429,22 +442,24 @@ public final class CanonicalSerializer {
             case KIND_RATIO:
                 NumberEncoder.writeRatio(dest, (Ratio) x);
                 return;
-            case KIND_RECORD_MAP:
+            case KIND_RECORD_MAP: {
                 enterDepth();
-                dest.writeByte(WireTags.TAG_RECORD);
-                dest.writeString(x.getClass().getName());
+                byte[] header = RECORD_HEADER.get(x.getClass());
+                dest.writeBytes(header, 0, header.length);
                 writeJavaMapEntries((Map<?, ?>) x, dest);
                 dest.writeByte(WireTags.END_MARKER);
                 nestingDepth--;
                 return;
-            case KIND_RECORD_IPERSISTENT:
+            }
+            case KIND_RECORD_IPERSISTENT: {
                 enterDepth();
-                dest.writeByte(WireTags.TAG_RECORD);
-                dest.writeString(x.getClass().getName());
+                byte[] header = RECORD_HEADER.get(x.getClass());
+                dest.writeBytes(header, 0, header.length);
                 writePersistentMapEntries((IPersistentMap) x, dest);
                 dest.writeByte(WireTags.END_MARKER);
                 nestingDepth--;
                 return;
+            }
             case KIND_IKV_MAP:
                 enterDepth();
                 dest.writeByte(WireTags.TAG_MAP);
@@ -645,8 +660,8 @@ public final class CanonicalSerializer {
             case KIND_OBJECT_ARRAY: {
                 enterDepth();
                 Object[] arr = (Object[]) x;
-                dest.writeByte(WireTags.TAG_OBJECT_ARRAY);
-                dest.writeString(arr.getClass().getName());
+                byte[] header = OBJECT_ARRAY_HEADER.get(arr.getClass());
+                dest.writeBytes(header, 0, header.length);
                 dest.writeVarInt(arr.length);
                 for (int i = 0, n = arr.length; i < n; i++) {
                     writeValue(arr[i], dest);

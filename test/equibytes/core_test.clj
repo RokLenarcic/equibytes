@@ -94,7 +94,9 @@
              (symbol "a/b" "c") (symbol "a" "b/c")
              "\u00ff" "\u0100" "\uD800" "\uD801" "\uFFFD" "?"
              s62-l1 s63-l1 s63-u16 s64-l1 s64-u16 s5000-l1 s5000-u16-end
-             (keyword s63-l1 "k") (keyword s63-u16 "k")])))))
+             (keyword nil "λ") (keyword "λ" "a") (keyword "a" "λ") (keyword "λ" "🚀")
+             (symbol nil "λ") (symbol "λ" "a") (symbol "a" "λ")
+             (keyword s63-l1 "k") (keyword s63-u16 "k") (keyword "ns" s63-l1) (keyword nil s63-l1)])))))
 
 (deftest numbers-equivalence-test
   (testing "equivalent numeric values across types serialize identically"

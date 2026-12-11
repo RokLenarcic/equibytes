@@ -236,6 +236,13 @@ final class ByteBuf {
         pos += len;
     }
 
+    static byte[] encodeTaggedString(int tag, String s) {
+        ByteBuf b = new ByteBuf(1 + 5 + s.length());
+        b.writeByte(tag);
+        b.writeString(s);
+        return b.toByteArray();
+    }
+
     /**
      * Writes a length-prefixed canonical compact encoding of a Java String:
      * header varint {@code (charLen << 1) | coder}, where {@code coder == 0}

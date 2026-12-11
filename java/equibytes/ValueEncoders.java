@@ -142,10 +142,34 @@ final class ValueEncoders {
         buf.writeIntBE(lt.getNano());
     }
 
+    private static final ClassValue<byte[]> CLASS_HEADER = new ClassValue<>() {
+        @Override
+        protected byte[] computeValue(Class<?> cls) {
+            return ByteBuf.encodeTaggedString(WireTags.TAG_CLASS, cls.getName());
+        }
+    };
+
+    private static final ClassValue<byte[][]> ENUM_ENCODED = new ClassValue<>() {
+        @Override
+        protected byte[][] computeValue(Class<?> enumClass) {
+            Object[] constants = enumClass.getEnumConstants();
+            byte[][] table = new byte[constants.length][];
+            String className = enumClass.getName();
+            for (int i = 0; i < constants.length; i++) {
+                Enum<?> constant = (Enum<?>) constants[i];
+                ByteBuf b = new ByteBuf(1 + 5 + className.length() + 5 + constant.name().length());
+                b.writeByte(WireTags.TAG_ENUM);
+                b.writeString(className);
+                b.writeString(constant.name());
+                table[constant.ordinal()] = b.toByteArray();
+            }
+            return table;
+        }
+    };
+
     static void writeEnum(ByteBuf buf, Enum<?> e) {
-        buf.writeByte(WireTags.TAG_ENUM);
-        buf.writeString(e.getDeclaringClass().getName());
-        buf.writeString(e.name());
+        byte[] encoded = ENUM_ENCODED.get(e.getDeclaringClass())[e.ordinal()];
+        buf.writeBytes(encoded, 0, encoded.length);
     }
 
     static void writePattern(ByteBuf buf, Pattern p) {
@@ -155,8 +179,8 @@ final class ValueEncoders {
     }
 
     static void writeClass(ByteBuf buf, Class<?> c) {
-        buf.writeByte(WireTags.TAG_CLASS);
-        buf.writeString(c.getName());
+        byte[] header = CLASS_HEADER.get(c);
+        buf.writeBytes(header, 0, header.length);
     }
 
     static void writeVar(ByteBuf buf, Var v) {

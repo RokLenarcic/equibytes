@@ -175,11 +175,15 @@ public final class SerializerOptions {
     static final class ResolvedHandler {
         final int kind;
         final String customTypeId;
+        final byte[] customHeader;
         final IFn customFn;
 
         ResolvedHandler(int kind, String customTypeId, IFn customFn) {
             this.kind = kind;
             this.customTypeId = customTypeId;
+            this.customHeader = (customTypeId != null)
+                    ? ByteBuf.encodeTaggedString(WireTags.TAG_CUSTOM, customTypeId)
+                    : null;
             this.customFn = customFn;
         }
     }
