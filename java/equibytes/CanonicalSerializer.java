@@ -120,7 +120,9 @@ public final class CanonicalSerializer {
     static final int KIND_COUNT = 59;
 
     private static final int MAX_NESTING_DEPTH = 1024;
+    private static final int MAX_RETAINED_ROOT = 65_536;
     private static final int MAX_RETAINED_SCRATCH = 65_536;
+    private static final ThreadLocal<CanonicalSerializer> PARKED = new ThreadLocal<>();
 
     private static final ClassValue<byte[]> RECORD_HEADER = new ClassValue<>() {
         @Override
@@ -234,42 +236,91 @@ public final class CanonicalSerializer {
         return KIND_UNSUPPORTED;
     }
 
-    private final SerializerOptions options;
-    private final boolean includeMeta;
+    private final ByteBuf rootBuf = new ByteBuf(512);
+    private SerializerOptions options;
+    private boolean includeMeta;
     private ByteBuf[] scratchBufs;
     private int depth = 0;
     private int nestingDepth = 0;
     private IdentityHashMap<Class<?>, SerializerOptions.ResolvedHandler> ephemeralCache;
     private SingleEntryWriter singleEntryWriter;
 
-    private CanonicalSerializer(SerializerOptions options) {
-        this.options = options;
-        this.includeMeta = options.includeMeta;
+    private CanonicalSerializer() {}
+
+    private static CanonicalSerializer take(SerializerOptions options) {
+        CanonicalSerializer ser = PARKED.get();
+        if (ser != null) {
+            PARKED.set(null);
+        } else {
+            ser = new CanonicalSerializer();
+        }
+        ser.options = options;
+        ser.includeMeta = options.includeMeta;
+        return ser;
+    }
+
+    private static void release(CanonicalSerializer ser) {
+        ser.options = null;
+        ser.includeMeta = false;
+        ser.ephemeralCache = null;
+        ser.nestingDepth = 0;
+        if (ser.depth != 0) {
+            ser.depth = 0;
+            ByteBuf[] bufs = ser.scratchBufs;
+            if (bufs != null) {
+                for (int i = 0; i < bufs.length; i++) {
+                    ByteBuf b = bufs[i];
+                    if (b != null) {
+                        b.reset();
+                        if (b.data.length > MAX_RETAINED_SCRATCH) {
+                            bufs[i] = null;
+                        }
+                    }
+                }
+            }
+        }
+        ser.rootBuf.detachAndTrim(MAX_RETAINED_ROOT);
+        if (PARKED.get() == null) {
+            PARKED.set(ser);
+        }
     }
 
     public static byte[] serialize(Object value, SerializerOptions options) {
-        ByteBuf rootBuf = new ByteBuf(128);
-        CanonicalSerializer ser = new CanonicalSerializer(options);
-        ser.writeValue(value, rootBuf);
-        return rootBuf.toByteArray();
+        CanonicalSerializer ser = take(options);
+        try {
+            ByteBuf root = ser.rootBuf;
+            root.attachInMemory();
+            ser.writeValue(value, root);
+            return root.toByteArray();
+        } finally {
+            release(ser);
+        }
     }
 
     public static void writeTo(OutputStream out, Object value, SerializerOptions options) throws IOException {
-        ByteBuf rootBuf = new ByteBuf(out);
-        CanonicalSerializer ser = new CanonicalSerializer(options);
+        CanonicalSerializer ser = take(options);
         try {
-            ser.writeValue(value, rootBuf);
-            rootBuf.flush();
+            ByteBuf root = ser.rootBuf;
+            root.attachOutputStream(out);
+            ser.writeValue(value, root);
+            root.flush();
         } catch (UncheckedIOException e) {
             throw e.getCause();
+        } finally {
+            release(ser);
         }
     }
 
     public static void updateDigest(MessageDigest digest, Object value, SerializerOptions options) {
-        ByteBuf rootBuf = new ByteBuf(digest);
-        CanonicalSerializer ser = new CanonicalSerializer(options);
-        ser.writeValue(value, rootBuf);
-        rootBuf.flush();
+        CanonicalSerializer ser = take(options);
+        try {
+            ByteBuf root = ser.rootBuf;
+            root.attachDigest(digest);
+            ser.writeValue(value, root);
+            root.flush();
+        } finally {
+            release(ser);
+        }
     }
 
     private void enterDepth() {
@@ -335,25 +386,38 @@ public final class CanonicalSerializer {
 
         Class<?> cls = x.getClass();
 
-        if (options.encoders == null) {
-            // Ultra-hot exact-class fast path for the 3 most common non-IMeta leaf types
-            if (cls == String.class) {
-                dest.writeByte(WireTags.TAG_STRING);
-                dest.writeString((String) x);
-                return;
-            }
-            if (cls == Keyword.class) {
-                Keyword kw = (Keyword) x;
-                dest.writeByte(WireTags.TAG_KEYWORD);
-                dest.writeNullableString(kw.getNamespace());
-                dest.writeString(kw.getName());
-                return;
-            }
-            if (cls == Long.class) {
-                NumberEncoder.writeInteger(dest, (Long) x);
-                return;
-            }
+        // Ultra-hot exact-class fast path for common final non-IMeta built-in scalars
+        // (none of these allow custom encoders)
+        if (cls == String.class) {
+            dest.writeByte(WireTags.TAG_STRING);
+            dest.writeString((String) x);
+            return;
+        }
+        if (cls == Keyword.class) {
+            Keyword kw = (Keyword) x;
+            dest.writeByte(WireTags.TAG_KEYWORD);
+            dest.writeNullableString(kw.getNamespace());
+            dest.writeString(kw.getName());
+            return;
+        }
+        if (cls == Long.class) {
+            NumberEncoder.writeInteger(dest, (Long) x);
+            return;
+        }
+        if (cls == Double.class) {
+            NumberEncoder.writeDouble(dest, (Double) x);
+            return;
+        }
+        if (cls == Boolean.class) {
+            dest.writeByte(((Boolean) x) ? WireTags.TAG_TRUE : WireTags.TAG_FALSE);
+            return;
+        }
+        if (cls == Integer.class) {
+            NumberEncoder.writeInteger(dest, ((Integer) x).longValue());
+            return;
+        }
 
+        if (options.encoders == null) {
             int kindWithFlags = BUILTIN_KIND.get(cls);
             if (includeMeta && (kindWithFlags & BIT_IMETA) != 0) {
                 IPersistentMap m = ((IMeta) x).meta();

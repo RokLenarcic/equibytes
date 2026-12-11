@@ -901,6 +901,73 @@
       (finally
         (.shutdownNow pool)))))
 
+(deftest thread-local-reuse-safety-test
+  (testing "re-entrant serialize/write-to inside a custom encoder does not corrupt the outer buffer"
+    (let [reentrant-opts (eb/options
+                           {:encoders
+                            {CustomType
+                             (fn [^CustomType c]
+                               (let [baos (ByteArrayOutputStream.)]
+                                 (eb/write-to baos (.-y c))
+                                 [(eb/serialize (.-x c)) (.toByteArray baos)]))}})
+          v1 {:outer [1 (->CustomType {:a 1 :b 2} #{:x :y}) 3] :z :ok}
+          v2 {:z :ok :outer [1 (->CustomType {:b 2 :a 1} #{:y :x}) 3]}
+          b1 (eb/serialize v1 reentrant-opts)
+          b2 (eb/serialize v2 reentrant-opts)
+          baos (ByteArrayOutputStream.)]
+      (eb/write-to baos v2 reentrant-opts)
+      (is (Arrays/equals b1 b2))
+      (is (Arrays/equals b1 (.toByteArray baos)))))
+
+  (testing "alternating options, modes, and oversized outputs do not leak state across calls"
+    (let [x (with-meta {:b 2 :a 1} {:m 1})
+          meta-opts (eb/options {:include-meta? true})
+          c1-opts {:encoders {CustomType (fn [^CustomType c] [:v1 (.-x c)])}}
+          c2-opts {:encoders {CustomType (fn [^CustomType c] [:v2 (.-x c)])}}
+          no-meta-ref (eb/serialize {:a 1 :b 2})
+          with-meta-ref (eb/serialize x meta-opts)
+          c1-ref (eb/serialize (->CustomType 1 2) c1-opts)
+          c2-ref (eb/serialize (->CustomType 1 2) c2-opts)]
+      ;; Huge serialize (> 64 KiB) followed by bounded streaming write-to must still flush <= 16 KiB chunks
+      (eb/serialize (apply str (repeat 80000 "a")))
+      (let [chunks (atom [])
+            out (proxy [OutputStream] []
+                  (write
+                    ([_b] (swap! chunks conj 1))
+                    ([_b _off len] (swap! chunks conj len))))]
+        (eb/write-to out {:k (apply str (repeat 40000 "b"))})
+        (is (> (count @chunks) 2))
+        (is (every? #(<= % 16384) @chunks)))
+
+      ;; Alternating :include-meta? and custom :encoders must never leak options
+      (dotimes [_ 5]
+        (is (Arrays/equals with-meta-ref (eb/serialize x meta-opts)))
+        (is (Arrays/equals no-meta-ref (eb/serialize x)))
+        (is (Arrays/equals c1-ref (eb/serialize (->CustomType 1 2) c1-opts)))
+        (is (Arrays/equals c2-ref (eb/serialize (->CustomType 1 2) c2-opts))))))
+
+  (testing "throwing mid-serialization leaves parked serializer clean for subsequent calls"
+    (let [ref-val {:a #{1 2 3} :b [4 5 {:c 6 :d 7}]}
+          ref-bytes (eb/serialize ref-val)
+          cyclic (ArrayList.)
+          failing-out (proxy [OutputStream] []
+                        (write
+                          ([_b] (throw (IOException. "boom")))
+                          ([_b _off _len] (throw (IOException. "boom")))))]
+      (.add cyclic cyclic)
+      ;; Throw inside nested map/set (scratch buffers acquired)
+      (is (thrown? IllegalArgumentException (eb/serialize {:a 1 :b #{:x (atom 1)}})))
+      (is (Arrays/equals ref-bytes (eb/serialize ref-val)))
+      ;; Throw on cycle (nestingDepth at max)
+      (is (thrown? IllegalArgumentException (eb/serialize cyclic)))
+      (is (Arrays/equals ref-bytes (eb/serialize ref-val)))
+      ;; Throw on failing OutputStream (sink attached)
+      (is (thrown? IOException (eb/write-to failing-out ref-val)))
+      (let [baos (ByteArrayOutputStream.)]
+        (eb/write-to baos ref-val)
+        (is (Arrays/equals ref-bytes (eb/serialize ref-val)))
+        (is (Arrays/equals ref-bytes (.toByteArray baos)))))))
+
 (deftest unsupported-types-test
   (testing "mutable, identity, and unsupported types fail clearly with IllegalArgumentException"
     (are [v] (thrown? IllegalArgumentException (eb/serialize v))

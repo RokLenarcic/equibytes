@@ -74,5 +74,8 @@ and tests live under `test/equibytes/`.
 clojure -T:build javac  # Compile Java sources into target/classes
 clojure -T:build test   # Compile Java sources and run tests
 clojure -X:test         # Run tests (expects compiled target/classes)
-clojure -T:build ci     # Run tests and build the JAR
+clojure -T:build ci     # Run tests and build equibytes-0.1.<commit-count>.jar
 ```
+
+The build version is derived from the number of commits reachable from `HEAD`,
+so building the JAR requires Git metadata to be available.

@@ -30,31 +30,47 @@ final class ValueEncoders {
     private ValueEncoders() {}
 
     static void writeUUID(ByteBuf buf, UUID uuid) {
-        buf.writeByte(WireTags.TAG_UUID);
-        buf.writeLongBE(uuid.getMostSignificantBits());
-        buf.writeLongBE(uuid.getLeastSignificantBits());
+        buf.ensureCapacity(17);
+        byte[] d = buf.data;
+        int p = buf.pos;
+        d[p] = (byte) WireTags.TAG_UUID;
+        ByteBuf.LONG_BE.set(d, p + 1, uuid.getMostSignificantBits());
+        ByteBuf.LONG_BE.set(d, p + 9, uuid.getLeastSignificantBits());
+        buf.pos = p + 17;
     }
 
     static void writeUtilDate(ByteBuf buf, Date d) {
         long ms = d.getTime();
         long epochSec = Math.floorDiv(ms, 1000L);
         int nano = (int) Math.floorMod(ms, 1000L) * 1_000_000;
-        buf.writeByte(WireTags.TAG_DATE);
-        buf.writeLongBE(epochSec);
-        buf.writeIntBE(nano);
+        buf.ensureCapacity(13);
+        byte[] data = buf.data;
+        int p = buf.pos;
+        data[p] = (byte) WireTags.TAG_DATE;
+        ByteBuf.LONG_BE.set(data, p + 1, epochSec);
+        ByteBuf.INT_BE.set(data, p + 9, nano);
+        buf.pos = p + 13;
     }
 
     static void writeSqlTimestamp(ByteBuf buf, Timestamp ts) {
         long epochSec = Math.floorDiv(ts.getTime(), 1000L);
-        buf.writeByte(WireTags.TAG_DATE);
-        buf.writeLongBE(epochSec);
-        buf.writeIntBE(ts.getNanos());
+        buf.ensureCapacity(13);
+        byte[] data = buf.data;
+        int p = buf.pos;
+        data[p] = (byte) WireTags.TAG_DATE;
+        ByteBuf.LONG_BE.set(data, p + 1, epochSec);
+        ByteBuf.INT_BE.set(data, p + 9, ts.getNanos());
+        buf.pos = p + 13;
     }
 
     static void writeInstant(ByteBuf buf, Instant inst) {
-        buf.writeByte(WireTags.TAG_INSTANT);
-        buf.writeLongBE(inst.getEpochSecond());
-        buf.writeIntBE(inst.getNano());
+        buf.ensureCapacity(13);
+        byte[] data = buf.data;
+        int p = buf.pos;
+        data[p] = (byte) WireTags.TAG_INSTANT;
+        ByteBuf.LONG_BE.set(data, p + 1, inst.getEpochSecond());
+        ByteBuf.INT_BE.set(data, p + 9, inst.getNano());
+        buf.pos = p + 13;
     }
 
     static void writeLocalDate(ByteBuf buf, LocalDate ld) {
@@ -322,9 +338,8 @@ final class ValueEncoders {
             byte[] d = buf.data;
             int p = buf.pos;
             for (; i < end; i++) {
-                short v = arr[i];
-                d[p++] = (byte) (v >>> 8);
-                d[p++] = (byte) v;
+                ByteBuf.SHORT_BE.set(d, p, arr[i]);
+                p += 2;
             }
             buf.pos = p;
         }
@@ -340,9 +355,8 @@ final class ValueEncoders {
             byte[] d = buf.data;
             int p = buf.pos;
             for (; i < end; i++) {
-                char v = arr[i];
-                d[p++] = (byte) (v >>> 8);
-                d[p++] = (byte) v;
+                ByteBuf.CHAR_BE.set(d, p, arr[i]);
+                p += 2;
             }
             buf.pos = p;
         }
@@ -358,11 +372,8 @@ final class ValueEncoders {
             byte[] d = buf.data;
             int p = buf.pos;
             for (; i < end; i++) {
-                int v = arr[i];
-                d[p++] = (byte) (v >>> 24);
-                d[p++] = (byte) (v >>> 16);
-                d[p++] = (byte) (v >>> 8);
-                d[p++] = (byte) v;
+                ByteBuf.INT_BE.set(d, p, arr[i]);
+                p += 4;
             }
             buf.pos = p;
         }
@@ -378,15 +389,8 @@ final class ValueEncoders {
             byte[] d = buf.data;
             int p = buf.pos;
             for (; i < end; i++) {
-                long v = arr[i];
-                d[p++] = (byte) (v >>> 56);
-                d[p++] = (byte) (v >>> 48);
-                d[p++] = (byte) (v >>> 40);
-                d[p++] = (byte) (v >>> 32);
-                d[p++] = (byte) (v >>> 24);
-                d[p++] = (byte) (v >>> 16);
-                d[p++] = (byte) (v >>> 8);
-                d[p++] = (byte) v;
+                ByteBuf.LONG_BE.set(d, p, arr[i]);
+                p += 8;
             }
             buf.pos = p;
         }
@@ -404,10 +408,8 @@ final class ValueEncoders {
             for (; i < end; i++) {
                 float f = arr[i];
                 int bits = (f == 0.0f) ? 0 : Float.floatToIntBits(f);
-                d[p++] = (byte) (bits >>> 24);
-                d[p++] = (byte) (bits >>> 16);
-                d[p++] = (byte) (bits >>> 8);
-                d[p++] = (byte) bits;
+                ByteBuf.INT_BE.set(d, p, bits);
+                p += 4;
             }
             buf.pos = p;
         }
@@ -425,14 +427,8 @@ final class ValueEncoders {
             for (; i < end; i++) {
                 double v = arr[i];
                 long bits = (v == 0.0) ? 0L : Double.doubleToLongBits(v);
-                d[p++] = (byte) (bits >>> 56);
-                d[p++] = (byte) (bits >>> 48);
-                d[p++] = (byte) (bits >>> 40);
-                d[p++] = (byte) (bits >>> 32);
-                d[p++] = (byte) (bits >>> 24);
-                d[p++] = (byte) (bits >>> 16);
-                d[p++] = (byte) (bits >>> 8);
-                d[p++] = (byte) bits;
+                ByteBuf.LONG_BE.set(d, p, bits);
+                p += 8;
             }
             buf.pos = p;
         }

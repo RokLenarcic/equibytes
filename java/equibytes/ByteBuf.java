@@ -3,6 +3,9 @@ package equibytes;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
+import java.nio.ByteOrder;
 import java.security.MessageDigest;
 import java.util.Arrays;
 
@@ -12,11 +15,20 @@ final class ByteBuf {
     private static final int SHORT_STRING_CHARS = 62;
     private static final int STRING_CHUNK_CHARS = 4096;
 
+    static final VarHandle SHORT_BE =
+            MethodHandles.byteArrayViewVarHandle(short[].class, ByteOrder.BIG_ENDIAN);
+    static final VarHandle CHAR_BE =
+            MethodHandles.byteArrayViewVarHandle(char[].class, ByteOrder.BIG_ENDIAN);
+    static final VarHandle INT_BE =
+            MethodHandles.byteArrayViewVarHandle(int[].class, ByteOrder.BIG_ENDIAN);
+    static final VarHandle LONG_BE =
+            MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.BIG_ENDIAN);
+
     byte[] data;
     int pos;
-    private final OutputStream out;
-    private final MessageDigest digest;
-    private final boolean streaming;
+    private OutputStream out;
+    private MessageDigest digest;
+    private boolean streaming;
     private byte[] stringCheckScratch;
     private char[] stringCharScratch;
 
@@ -32,20 +44,41 @@ final class ByteBuf {
         this.streaming = false;
     }
 
-    ByteBuf(OutputStream out) {
-        this.data = new byte[128];
+    void attachInMemory() {
+        this.out = null;
+        this.digest = null;
+        this.streaming = false;
         this.pos = 0;
+    }
+
+    void attachOutputStream(OutputStream out) {
         this.out = out;
         this.digest = null;
         this.streaming = true;
+        this.pos = 0;
+        if (this.data.length > STREAM_MAX_CHUNK) {
+            this.data = new byte[STREAM_MAX_CHUNK];
+        }
     }
 
-    ByteBuf(MessageDigest digest) {
-        this.data = new byte[128];
-        this.pos = 0;
+    void attachDigest(MessageDigest digest) {
         this.out = null;
         this.digest = digest;
         this.streaming = true;
+        this.pos = 0;
+        if (this.data.length > STREAM_MAX_CHUNK) {
+            this.data = new byte[STREAM_MAX_CHUNK];
+        }
+    }
+
+    void detachAndTrim(int maxRetained) {
+        this.out = null;
+        this.digest = null;
+        this.streaming = false;
+        this.pos = 0;
+        if (this.data.length > maxRetained) {
+            this.data = new byte[512];
+        }
     }
 
     boolean isStreaming() {
@@ -155,37 +188,20 @@ final class ByteBuf {
 
     void writeShortBE(int v) {
         ensureCapacity(2);
-        byte[] d = data;
-        int p = pos;
-        d[p++] = (byte) (v >>> 8);
-        d[p++] = (byte) v;
-        pos = p;
+        SHORT_BE.set(data, pos, (short) v);
+        pos += 2;
     }
 
     void writeIntBE(int v) {
         ensureCapacity(4);
-        byte[] d = data;
-        int p = pos;
-        d[p++] = (byte) (v >>> 24);
-        d[p++] = (byte) (v >>> 16);
-        d[p++] = (byte) (v >>> 8);
-        d[p++] = (byte) v;
-        pos = p;
+        INT_BE.set(data, pos, v);
+        pos += 4;
     }
 
     void writeLongBE(long v) {
         ensureCapacity(8);
-        byte[] d = data;
-        int p = pos;
-        d[p++] = (byte) (v >>> 56);
-        d[p++] = (byte) (v >>> 48);
-        d[p++] = (byte) (v >>> 40);
-        d[p++] = (byte) (v >>> 32);
-        d[p++] = (byte) (v >>> 24);
-        d[p++] = (byte) (v >>> 16);
-        d[p++] = (byte) (v >>> 8);
-        d[p++] = (byte) v;
-        pos = p;
+        LONG_BE.set(data, pos, v);
+        pos += 8;
     }
 
     void writeVarInt(int v) {
@@ -401,9 +417,8 @@ final class ByteBuf {
             byte[] d = data;
             int p = pos;
             for (int j = 0; j < chunk; j++) {
-                char c = cbuf[j];
-                d[p++] = (byte) (c >>> 8);
-                d[p++] = (byte) c;
+                CHAR_BE.set(d, p, cbuf[j]);
+                p += 2;
             }
             pos = p;
         }
