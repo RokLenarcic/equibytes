@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <title>Equibytes</title>
+  <rect width="64" height="64" rx="14" fill="#fff"/>
+  <g fill="none" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M20 15h-1a5 5 0 0 0-5 5v6a6 6 0 0 1-6 6 6 6 0 0 1 6 6v6a5 5 0 0 0 5 5h1" stroke="#63b132"/>
+    <path d="M44 15h1a5 5 0 0 1 5 5v6a6 6 0 0 0 6 6 6 6 0 0 0-6 6v6a5 5 0 0 1-5 5h-1" stroke="#5881d8"/>
+  </g>
+  <g fill="#91dc47">
+    <rect x="22" y="24" width="9" height="5" rx="1"/>
+    <rect x="22" y="35" width="9" height="5" rx="1"/>
+  </g>
+  <g fill="#90b4fe">
+    <rect x="33" y="24" width="9" height="5" rx="1"/>
+    <rect x="33" y="35" width="9" height="5" rx="1"/>
+  </g>
+</svg>
