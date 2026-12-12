@@ -1,4 +1,4 @@
-# <img src="assets/equibytes.svg" alt="" width="32" height="32"> Equibytes
+# <img src="assets/equibytes.svg" alt="" width="54" height="54" align="absmiddle"> Equibytes
 
 **Same contents to same bytes.**
 
