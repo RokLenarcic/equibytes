@@ -927,10 +927,7 @@ public final class CanonicalSerializer {
                 Arrays.fill(vals, 0, Math.min(count, vals.length), null);
             }
             count = 0;
-            scratch.reset();
-            if (scratch.data.length > MAX_RETAINED_SCRATCH) {
-                scratch.data = new byte[128];
-            }
+            scratch.resetAndTrim(MAX_RETAINED_SCRATCH, 128);
             if (slices != null && slices.length > MAX_RETAINED_SLOTS) {
                 slices = null;
             }

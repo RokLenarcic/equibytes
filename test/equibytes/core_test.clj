@@ -93,7 +93,10 @@
           s64-l1 (apply str (repeat 64 "a"))
           s64-u16 (str (apply str (repeat 63 "a")) "λ")
           s5000-l1 (apply str (repeat 5000 "é"))
-          s5000-u16-end (str (apply str (repeat 4999 "é")) "λ")]
+          s5000-u16-end (str (apply str (repeat 4999 "é")) "λ")
+          s4097-hi-surrogate (str (.repeat "a" 4095) "\uD800a")
+          s4097-lo-surrogate (str (.repeat "a" 4095) "\uDC00a")
+          s4098-split-pair (str (.repeat "a" 4095) "🚀a")]
       (is (all-distinct?
             [nil false true 0 1 "" "\u0000" \u0000 \a "a" :a 'a
              :a/b (keyword nil "a/b") (keyword "" "a")
@@ -102,6 +105,7 @@
              (symbol "a/b" "c") (symbol "a" "b/c")
              "\u00ff" "\u0100" "\uD800" "\uD801" "\uFFFD" "?"
              s62-l1 s63-l1 s63-u16 s64-l1 s64-u16 s5000-l1 s5000-u16-end
+             s4097-hi-surrogate s4097-lo-surrogate s4098-split-pair
              (keyword nil "λ") (keyword "λ" "a") (keyword "a" "λ") (keyword "λ" "🚀")
              (symbol nil "λ") (symbol "λ" "a") (symbol "a" "λ")
              (keyword s63-l1 "k") (keyword s63-u16 "k") (keyword "ns" s63-l1) (keyword nil s63-l1)])))))
@@ -922,8 +926,12 @@
         big-utf8
         (.repeat "a" 4096)
         (.repeat "a" 4097)
+        (str (.repeat "a" 4095) "\uD800a")
+        (str (.repeat "a" 4095) "🚀a")
         (str (.repeat "a" 4096) "λ")
         (str (apply str (repeat 20000 "a")) "λ")
+        (str (.repeat "a" 10000) "λ" (.repeat "a" 10000))
+        (str (.repeat "a" 50) "λ" (.repeat "a" 50))
         (vec (repeat 400 (str (apply str (repeat 40 "a")) "λ")))
         (apply str (repeat 63 "a"))
         (str (apply str (repeat 62 "a")) "λ")

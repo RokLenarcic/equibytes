@@ -5,7 +5,12 @@ import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
+import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.CharBuffer;
+import java.nio.charset.CharsetEncoder;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Arrays;
 
@@ -29,8 +34,11 @@ final class ByteBuf {
     private OutputStream out;
     private MessageDigest digest;
     private boolean streaming;
-    private byte[] stringCheckScratch;
     private char[] stringCharScratch;
+    private CharBuffer stringCharBuf;
+    private ByteBuffer stringCheckBuf;
+    private ByteBuffer dataBuf;
+    private CharsetEncoder isoEncoder;
 
     ByteBuf(int initialCapacity) {
         this.data = new byte[initialCapacity];
@@ -54,6 +62,7 @@ final class ByteBuf {
         this.pos = 0;
         if (this.data.length > STREAM_MAX_CHUNK) {
             this.data = new byte[STREAM_MAX_CHUNK];
+            this.dataBuf = null;
         }
     }
 
@@ -64,6 +73,7 @@ final class ByteBuf {
         this.pos = 0;
         if (this.data.length > STREAM_MAX_CHUNK) {
             this.data = new byte[STREAM_MAX_CHUNK];
+            this.dataBuf = null;
         }
     }
 
@@ -71,9 +81,14 @@ final class ByteBuf {
         this.out = null;
         this.digest = null;
         this.streaming = false;
+        resetAndTrim(maxRetained, 512);
+    }
+
+    void resetAndTrim(int maxRetained, int resetCapacity) {
         this.pos = 0;
         if (this.data.length > maxRetained) {
-            this.data = new byte[512];
+            this.data = new byte[resetCapacity];
+            this.dataBuf = null;
         }
     }
 
@@ -321,22 +336,49 @@ final class ByteBuf {
         pos = p;
     }
 
-    @SuppressWarnings("deprecation")
-    private void writeMediumOrInMemoryString(String s, int charLen, long headerBias) {
-        long latin1Header = ((long) charLen << 1) + headerBias;
-        long utf16Header = (((long) charLen << 1) | 1L) + headerBias;
+    private static boolean endpointsAreLatin1(String s, int charLen) {
+        return s.charAt(0) <= 0xFF && s.charAt(charLen - 1) <= 0xFF;
+    }
 
-        // Quick prefix probe avoids wasted Latin-1 copy on strings that start with non-Latin-1 chars
-        boolean prefixLatin1 = true;
-        int probeEnd = Math.min(charLen, 32);
-        for (int i = 0; i < probeEnd; i++) {
-            if (s.charAt(i) > 0xFF) {
-                prefixLatin1 = false;
-                break;
-            }
+    private char[] charScratch() {
+        if (stringCharScratch == null) {
+            stringCharScratch = new char[STRING_CHUNK_CHARS];
         }
+        return stringCharScratch;
+    }
 
-        if (prefixLatin1) {
+    private CharBuffer charScratchBuf() {
+        if (stringCharBuf == null) {
+            stringCharBuf = CharBuffer.wrap(charScratch());
+        }
+        return stringCharBuf;
+    }
+
+    private ByteBuffer checkScratchBuf() {
+        if (stringCheckBuf == null) {
+            stringCheckBuf = ByteBuffer.wrap(new byte[STRING_CHUNK_CHARS]);
+        }
+        return stringCheckBuf;
+    }
+
+    private ByteBuffer dataByteBuffer() {
+        if (dataBuf == null || dataBuf.array() != data) {
+            dataBuf = ByteBuffer.wrap(data);
+        }
+        return dataBuf;
+    }
+
+    private CharsetEncoder isoEncoder() {
+        if (isoEncoder == null) {
+            isoEncoder = StandardCharsets.ISO_8859_1.newEncoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT);
+        }
+        return isoEncoder;
+    }
+
+    private void writeMediumOrInMemoryString(String s, int charLen, long headerBias) {
+        if (endpointsAreLatin1(s, charLen)) {
             if (streaming) {
                 // charLen <= STRING_CHUNK_CHARS (4096), so 10 + charLen <= 4106 <= STREAM_MAX_CHUNK;
                 // ensuring capacity upfront guarantees no flush occurs before Latin-1 verification.
@@ -345,7 +387,7 @@ final class ByteBuf {
                 reserveIfInMemory(10L + charLen);
             }
             int headerPos = pos;
-            writeVarLong(latin1Header);
+            writeVarLong(((long) charLen << 1) + headerBias);
             int payloadPos = pos;
             if (copyLatin1Verified(s, charLen, payloadPos)) {
                 pos = payloadPos + charLen;
@@ -354,21 +396,26 @@ final class ByteBuf {
             pos = headerPos;
         }
 
-        writeVarLong(utf16Header);
+        if (!streaming) {
+            reserveIfInMemory(10L + ((long) charLen << 1));
+        }
+        writeVarLong((((long) charLen << 1) | 1L) + headerBias);
         writeUtf16BE(s, charLen);
     }
 
-    @SuppressWarnings("deprecation")
     private boolean copyLatin1Verified(String s, int charLen, int payloadPos) {
-        if (charLen <= STRING_CHUNK_CHARS) {
-            s.getBytes(0, charLen, data, payloadPos);
-            return s.equals(new String(data, 0, payloadPos, charLen));
-        }
+        CharsetEncoder enc = isoEncoder();
+        CharBuffer cbufView = charScratchBuf();
+        char[] cbuf = stringCharScratch;
+        ByteBuffer outView = dataByteBuffer();
         for (int i = 0; i < charLen; ) {
             int chunk = Math.min(STRING_CHUNK_CHARS, charLen - i);
             int end = i + chunk;
-            s.getBytes(i, end, data, payloadPos + i);
-            if (!s.regionMatches(i, new String(data, 0, payloadPos + i, chunk), 0, chunk)) {
+            s.getChars(i, end, cbuf, 0);
+            cbufView.limit(chunk).position(0);
+            outView.limit(payloadPos + end).position(payloadPos + i);
+            enc.reset();
+            if (!enc.encode(cbufView, outView, true).isUnderflow()) {
                 return false;
             }
             i = end;
@@ -394,17 +441,22 @@ final class ByteBuf {
         }
     }
 
-    @SuppressWarnings("deprecation")
     private boolean isLatin1Chunked(String s, int charLen) {
-        if (stringCheckScratch == null) {
-            stringCheckScratch = new byte[STRING_CHUNK_CHARS];
+        if (!endpointsAreLatin1(s, charLen)) {
+            return false;
         }
-        byte[] scratch = stringCheckScratch;
+        CharsetEncoder enc = isoEncoder();
+        CharBuffer cbufView = charScratchBuf();
+        char[] cbuf = stringCharScratch;
+        ByteBuffer scratchView = checkScratchBuf();
         for (int i = 0; i < charLen; ) {
             int chunk = Math.min(STRING_CHUNK_CHARS, charLen - i);
             int end = i + chunk;
-            s.getBytes(i, end, scratch, 0);
-            if (!s.regionMatches(i, new String(scratch, 0, 0, chunk), 0, chunk)) {
+            s.getChars(i, end, cbuf, 0);
+            cbufView.limit(chunk).position(0);
+            scratchView.limit(chunk).position(0);
+            enc.reset();
+            if (!enc.encode(cbufView, scratchView, true).isUnderflow()) {
                 return false;
             }
             i = end;
@@ -413,13 +465,7 @@ final class ByteBuf {
     }
 
     private void writeUtf16BE(String s, int charLen) {
-        if (!streaming) {
-            reserveIfInMemory((long) charLen << 1);
-        }
-        if (stringCharScratch == null) {
-            stringCharScratch = new char[STRING_CHUNK_CHARS];
-        }
-        char[] cbuf = stringCharScratch;
+        char[] cbuf = charScratch();
         for (int i = 0; i < charLen; ) {
             int chunk = Math.min(STRING_CHUNK_CHARS, charLen - i);
             int end = i + chunk;
