@@ -197,20 +197,10 @@ final class NumberEncoder {
             long sp = t10 * 10L;
             boolean upIn = lower <= (sp << 2);
             boolean wpIn = ((sp + 10L) << 2) <= upper;
+            // Across all finite double exponents q != 0, 2^q / 10^k < 9.99 < 10,
+            // so upper - lower < 40 and upIn & wpIn cannot both be true.
             if (upIn != wpIn) {
                 sig = upIn ? sp : (sp + 10L);
-                writeDecimalLong(buf, neg ? -sig : sig, -k);
-                return;
-            }
-            if (upIn) {
-                long mid = (sp << 2) + 20L;
-                if (vb < mid) {
-                    sig = sp;
-                } else if (vb > mid) {
-                    sig = sp + 10L;
-                } else {
-                    sig = ((t10 & 1L) == 0L) ? sp : (sp + 10L);
-                }
                 writeDecimalLong(buf, neg ? -sig : sig, -k);
                 return;
             }
@@ -283,10 +273,6 @@ final class NumberEncoder {
     }
 
     private static void writeDecimalLong(ByteBuf buf, long unscaled, int scale) {
-        if (unscaled == 0L) {
-            writeInteger(buf, 0L);
-            return;
-        }
         while (scale > 0 && (unscaled % 10L) == 0L) {
             unscaled /= 10L;
             scale--;
@@ -350,10 +336,6 @@ final class NumberEncoder {
     }
 
     private static void writeDecimalBig(ByteBuf buf, BigInteger unscaled, int scale) {
-        if (unscaled.signum() == 0) {
-            writeInteger(buf, 0L);
-            return;
-        }
         if (scale == 0) {
             writeBigInteger(buf, unscaled);
             return;

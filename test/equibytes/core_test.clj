@@ -46,6 +46,10 @@
   (getValue [_] v)
   (setValue [_ _] (throw (UnsupportedOperationException.))))
 
+(deftype CustomCloseable [v]
+  java.io.Closeable
+  (close [_]))
+
 (defn- bytes=
   ([a b] (Arrays/equals ^bytes (eb/serialize a) ^bytes (eb/serialize b)))
   ([a b opts] (Arrays/equals ^bytes (eb/serialize a opts) ^bytes (eb/serialize b opts))))
@@ -103,7 +107,11 @@
   (testing "equivalent numeric values across types serialize identically"
     (are [group] (all-equal? group)
       [0 (byte 0) (short 0) (int 0) 0N BigInteger/ZERO 0.0 -0.0 (float 0.0) (float -0.0)
-       0M 0.0M 0.000M (Ratio. BigInteger/ZERO BigInteger/ONE)]
+       0M 0.0M 0.000M (Ratio. BigInteger/ZERO BigInteger/ONE)
+       (BigDecimal. BigInteger/ZERO Integer/MIN_VALUE)
+       (BigDecimal. BigInteger/ZERO Integer/MAX_VALUE)
+       (BigDecimal. "0E-1000000")
+       (BigDecimal. "0E+1000000")]
 
       [1 (byte 1) (short 1) (int 1) 1N BigInteger/ONE 1.0 (float 1.0)
        1M 1.0M 1.000M (Ratio. (BigInteger/valueOf 2) (BigInteger/valueOf 2))]
@@ -135,7 +143,9 @@
       [1e-7 1e-7M 1/10000000]
       [1e-30 1e-30M (/ 1N (.pow BigInteger/TEN 30))]
       [Double/MIN_VALUE 4.9E-324M]
+      [(- Double/MIN_VALUE) -4.9E-324M]
       [(Double/longBitsToDouble 2) 9.9E-324M]
+      [(- (Double/longBitsToDouble 2)) -9.9E-324M]
       [(Double/longBitsToDouble 3) 1.5E-323M]
       [Double/MIN_NORMAL 2.2250738585072014E-308M]
       [Double/MAX_VALUE 1.7976931348623157E+308M]
@@ -143,11 +153,27 @@
       [36028797018963968.0 3.602879701896397E16M]
       [-2.109808898695963E16 -2.109808898695963E16M]
 
-      ;; Large-unscaled BigDecimal (positive & negative, even & odd branches)
+      ;; Large-unscaled BigDecimal (scale 0, positive & negative, even, odd, and 5-divisible branches)
+      [123456789012345678901234567891M 123456789012345678901234567891N]
       [123456789012345678901234567890.5M (+ 123456789012345678901234567890N 1/2)]
       [123456789012345678901234567890.2M (+ 123456789012345678901234567890N 1/5)]
+      [123456789012345678901234567895.05M (/ 12345678901234567890123456789505N 100)]
       [-123456789012345678901234567890.5M (- -123456789012345678901234567890N 1/2)]
       [-123456789012345678901234567890.2M (- -123456789012345678901234567890N 1/5)]
+
+      ;; Extreme BigDecimal positive/negative scales, 63-bit denominator overflow (scale < 28), & Long/MIN_VALUE
+      [(Ratio. (BigInteger/valueOf 2) (.pow BigInteger/TEN 27)) (BigDecimal. "2E-27")]
+      [(Ratio. (BigInteger/valueOf 5) (.pow BigInteger/TEN 27)) (BigDecimal. "5E-27")]
+      [(Ratio. (BigInteger/valueOf 3) (.pow BigInteger/TEN 27)) (BigDecimal. "3E-27")]
+      [(.pow BigInteger/TEN 500) (BigDecimal. "1E+500") (BigDecimal. BigInteger/ONE -500)]
+      [(Ratio. BigInteger/ONE (.pow BigInteger/TEN 500)) (BigDecimal. "1E-500") (BigDecimal. BigInteger/ONE 500)]
+      [(Ratio. (BigInteger/valueOf 2) (.pow BigInteger/TEN 500)) (BigDecimal. "2E-500")]
+      [(Ratio. (BigInteger/valueOf 5) (.pow BigInteger/TEN 500)) (BigDecimal. "5E-500")]
+      [(.multiply (BigInteger/valueOf Long/MIN_VALUE) BigInteger/TEN) (BigDecimal. (BigInteger/valueOf Long/MIN_VALUE) -1)]
+      [(Ratio. (BigInteger/valueOf Long/MIN_VALUE) BigInteger/TEN) (BigDecimal. (BigInteger/valueOf Long/MIN_VALUE) 1)]
+      [(Ratio. (BigInteger/valueOf Long/MIN_VALUE) (.pow BigInteger/TEN 100)) (BigDecimal. (BigInteger/valueOf Long/MIN_VALUE) 100)]
+      [(.multiply (.shiftLeft BigInteger/ONE 100) (.pow BigInteger/TEN 500)) (BigDecimal. (.shiftLeft BigInteger/ONE 100) -500)]
+      [(Ratio. (.shiftLeft BigInteger/ONE 100) (.pow BigInteger/TEN 500)) (BigDecimal. (.shiftLeft BigInteger/ONE 100) 500)]
 
       [##Inf Float/POSITIVE_INFINITY]
       [##-Inf Float/NEGATIVE_INFINITY]
@@ -203,7 +229,8 @@
 (deftest sequential-collections-test
   (testing "equal sequential collections serialize identically"
     (are [group] (all-equal? group)
-      [[] '() (lazy-seq []) PersistentQueue/EMPTY (ArrayList.) (LinkedList.)]
+      [[] '() (lazy-seq []) PersistentQueue/EMPTY (ArrayList.) (LinkedList.)
+       (List/of) (vector-of :int) (vector-of :double)]
 
       [[1 2 3]
        '(1 2 3)
@@ -218,8 +245,36 @@
        (into PersistentQueue/EMPTY [1 2 3])
        (ArrayList. [1 2 3])
        (LinkedList. [1 2 3])
+       (List/of 1 2 3)
+       (List/of (int 1) (short 2) 3N)
        (subvec [0 1 2 3 4] 1 4)
-       (ArrayList. ^Collection (vec [(int 1) (short 2) 3N]))]
+       (ArrayList. ^Collection (vec [(int 1) (short 2) 3N]))
+       (vector-of :byte 1 2 3)
+       (vector-of :short 1 2 3)
+       (vector-of :int 1 2 3)
+       (vector-of :long 1 2 3)
+       (vector-of :float 1 2 3)
+       (vector-of :double 1 2 3)
+       (seq (byte-array [1 2 3]))
+       (seq (short-array [1 2 3]))
+       (seq (int-array [1 2 3]))
+       (seq (long-array [1 2 3]))
+       (seq (float-array [1 2 3]))
+       (seq (double-array [1 2 3]))
+       (seq (object-array [1 2 3]))]
+
+      [[true false]
+       (vector-of :boolean true false)
+       (seq (boolean-array [true false]))
+       (List/of true false)]
+
+      [[0 0 1/2 0.1M]
+       (vector-of :double 0.0 -0.0 0.5 0.1)
+       (seq (double-array [0.0 -0.0 0.5 0.1]))]
+
+      [[0 0 1/2]
+       (vector-of :float 0.0 -0.0 0.5)
+       (seq (float-array [0.0 -0.0 0.5]))]
 
       [(first {:a 1})
        [:a 1]
@@ -231,8 +286,9 @@
       [(seq {:a 1}) (seq (doto (HashMap.) (.put :a 1))) [[:a 1]]]
       [(repeat 3 :x) (take 3 (repeat :x)) [:x :x :x] '(:x :x :x)]
       [(take 3 (cycle [1 2])) [1 2 1]]
+      [(cons 1 (repeat 2 :x)) (concat [1] (repeat 2 :x)) [1 :x :x]]
       [(cycle []) [] '()]
-      [(seq "abc") [\a \b \c] '(\a \b \c)])))
+      [(seq "abc") [\a \b \c] '(\a \b \c) (vector-of :char \a \b \c) (seq (char-array [\a \b \c]))])))
 
 (defn- custom-any-comparator
   "A comparator that accepts nil and mixed types (ordered by class name then str)."
@@ -252,8 +308,8 @@
   (testing "sets are independent of order, implementation, and comparator"
     (let [rev (reify Comparator (compare [_ a b] (compare b a)))]
       (are [group] (all-equal? group)
-        [#{} (hash-set) (sorted-set) (HashSet.) (LinkedHashSet.) (TreeSet.)]
-        [#{:x} (sorted-set :x) (HashSet. [:x]) (TreeSet. [:x])]
+        [#{} (hash-set) (sorted-set) (HashSet.) (LinkedHashSet.) (TreeSet.) (Set/of)]
+        [#{:x} (sorted-set :x) (HashSet. [:x]) (TreeSet. [:x]) (Set/of :x)]
 
         [#{:a :b :c}
          (hash-set :c :a :b)
@@ -262,13 +318,20 @@
          (HashSet. [:b :c :a])
          (LinkedHashSet. [:c :a :b])
          (TreeSet. [:b :a :c])
-         (doto (TreeSet. rev) (.add :a) (.add :b) (.add :c))]
+         (doto (TreeSet. rev) (.add :a) (.add :b) (.add :c))
+         (Set/of :c :a :b)]
 
-        ;; Large set (> 16 elements to exercise mergeSort path)
+        ;; Large set (> 16 elements to exercise mergeSort path, including pre-sorted early exit)
         [(set (range 50))
          (set (reverse (range 50)))
          (into (sorted-set-by rev) (range 50))
-         (LinkedHashSet. ^Collection (vec (shuffle (range 50))))]
+         (LinkedHashSet. ^Collection (vec (shuffle (range 50))))
+         (LinkedHashSet. ^Collection (vec (range 50)))
+         (Set/of ^objects (object-array (range 50)))]
+
+        ;; Pre-sorted >16 string set (already sorted in canonical byte order for mergeSort fast path)
+        [(set (map #(format "%02d" %) (range 24)))
+         (LinkedHashSet. ^Collection (mapv #(format "%02d" %) (range 24)))]
 
         ;; Sets with ==-equivalent values in different orders
         [#{1 1.0} #{1.0 1} (LinkedHashSet. [1 1.0]) (LinkedHashSet. [1.0 1])])))
@@ -290,8 +353,8 @@
     (let [rev (reify Comparator (compare [_ a b] (compare b a)))
           large-entries (mapv (fn [i] [(keyword (str "k" i)) i]) (range 40))]
       (are [group] (all-equal? group)
-        [{} (hash-map) (array-map) (sorted-map) (HashMap.) (LinkedHashMap.) (TreeMap.)]
-        [{:a 1} (sorted-map :a 1) (doto (HashMap.) (.put :a 1)) (doto (TreeMap.) (.put :a 1))]
+        [{} (hash-map) (array-map) (sorted-map) (HashMap.) (LinkedHashMap.) (TreeMap.) (Map/of)]
+        [{:a 1} (sorted-map :a 1) (doto (HashMap.) (.put :a 1)) (doto (TreeMap.) (.put :a 1)) (Map/of :a 1)]
 
         [{:a 1 :b 2 :c 3}
          (array-map :c 3 :a 1 :b 2)
@@ -302,7 +365,8 @@
          (doto (HashMap.) (.put :b 2) (.put :c 3) (.put :a 1))
          (doto (LinkedHashMap.) (.put :c 3) (.put :a 1) (.put :b 2))
          (doto (TreeMap.) (.put :b 2) (.put :a 1) (.put :c 3))
-         (doto (TreeMap. rev) (.put :a 1) (.put :b 2) (.put :c 3))]
+         (doto (TreeMap. rev) (.put :a 1) (.put :b 2) (.put :c 3))
+         (Map/of :c 3 :a 1 :b 2)]
 
         ;; Large map (> 16 entries to exercise mergeSort path)
         [(into {} large-entries)
@@ -310,7 +374,14 @@
          (into (sorted-map-by rev) large-entries)
          (reduce (fn [^LinkedHashMap m [k v]] (.put m k v) m)
                  (LinkedHashMap.)
-                 (shuffle large-entries))]
+                 (shuffle large-entries))
+         (Map/ofEntries (into-array Map$Entry (map (fn [[k v]] (Map/entry k v)) (shuffle large-entries))))]
+
+        ;; Pre-sorted >16 string-keyed map (already sorted in canonical byte order for mergeSortMap fast path)
+        [(into {} (map (fn [i] [(format "%02d" i) i]) (range 24)))
+         (reduce (fn [^LinkedHashMap m i] (.put m (format "%02d" i) i) m)
+                 (LinkedHashMap.)
+                 (range 24))]
 
         ;; Tie-breaking when non-= keys collapse under == (e.g. 1 and 1.0)
         [{1 :a, 1.0 :b}
@@ -456,6 +527,9 @@
       (URI. "FOO://my_reg%2fa/x")
       (URI. "foo://my_reg%2Fa/x")
 
+      (URI. "http://example.com/a%20b/%a0%bF%cD%AF%09%9a")
+      (URI. "http://example.com/a%20b/%A0%BF%CD%AF%09%9A")
+
       (URI. "file:///tmp")
       (URI. "file:/tmp"))
 
@@ -517,6 +591,7 @@
   (testing "metadata is ignored by default"
     (are [a b] (bytes= a b)
       (with-meta [1 2] {:a 1}) [1 2]
+      (with-meta (vector-of :int 1 2) {:a 1}) [1 2]
       (with-meta {:x 1} {:m 1}) {:x 1}
       (with-meta #{1 2} {:m 1}) #{2 1}
       (with-meta 'sym {:tag 'String}) 'sym
@@ -526,7 +601,8 @@
     (let [opts (eb/options {:include-meta? true})]
       (are [group] (all-equal? group opts)
         [(with-meta [1 2] {:a 1 :b 2})
-         (with-meta '(1 2) {:b 2 :a 1})]
+         (with-meta '(1 2) {:b 2 :a 1})
+         (with-meta (vector-of :int 1 2) {:b 2 :a 1})]
         [(with-meta [1 2] nil) [1 2]]
         [(with-meta [1 (with-meta [2] {:k 1 :j 2})] {:outer true})
          (with-meta (list 1 (with-meta '(2) {:j 2 :k 1})) {:outer true})])
@@ -561,14 +637,29 @@
       ;; Distinct custom types and plain vectors never collide
       (is (all-distinct? [c1 cb [1 {:a 1 :b 2}]] compiled-opts))))
 
-  (testing "interface/superclass matching and exact > superclass > interface precedence"
+  (testing "interface/superclass/super-interface BFS matching and exact > superclass > interface precedence"
     (let [iface-opts (eb/options {:encoders {IValPair (fn [^IValPair p] [(.getFirst p) (.getSecond p)])}})
           prec-opts (eb/options {:encoders {IValPair (fn [^IValPair p] [:iface (.getFirst p)])
-                                            CustomType (fn [^CustomType c] [:exact (.-x c)])}})]
+                                            CustomType (fn [^CustomType c] [:exact (.-x c)])}})
+          super-opts (eb/options {:encoders {java.util.EventObject (fn [^java.util.EventObject e] (.getSource e))
+                                             java.lang.AutoCloseable (fn [^CustomCloseable c] (.-v c))}})
+          ev1 (proxy [java.util.EventObject] [{:a 1 :b 2}])
+          ev2 (proxy [java.util.EventObject] [{:b 2 :a 1}])]
       ;; Both CustomType and CustomTypeB match IValPair -> same matched class tag -> equal bytes
       (is (bytes= (->CustomType 1 :a) (->CustomTypeB 1.0 :a) iface-opts))
       ;; Exact match on CustomType wins over IValPair
-      (is (not (bytes= (->CustomType 1 :a) (->CustomTypeB 1 :a) prec-opts)))))
+      (is (not (bytes= (->CustomType 1 :a) (->CustomTypeB 1 :a) prec-opts)))
+      ;; Superclass match (proxy subclass of EventObject)
+      (is (bytes= ev1 ev2 super-opts))
+      ;; Super-interface BFS match (CustomCloseable -> Closeable -> AutoCloseable)
+      (is (bytes= (->CustomCloseable {:a 1 :b 2}) (->CustomCloseable {:b 2 :a 1}) super-opts))
+      ;; Ad-hoc empty encoders map matches default / include-meta?
+      (is (Arrays/equals ^bytes (eb/serialize [1 2]) ^bytes (eb/serialize [1 2] {:encoders {}})))
+      (is (Arrays/equals ^bytes (eb/serialize (with-meta [1 2] {:m 1}) {:include-meta? true})
+                         ^bytes (eb/serialize (with-meta [1 2] {:m 1}) {:include-meta? true :encoders {}})))
+      ;; Unmatched custom or unsupported types still fail clearly with active custom options
+      (is (thrown? IllegalArgumentException (eb/serialize (->CustomTypeB 1 2) {:encoders {CustomType (constantly 1)}})))
+      (is (thrown? IllegalArgumentException (eb/serialize (atom 1) super-opts)))))
 
   (testing "custom encoders work for Volatile, Optional, and custom Map$Entry subtypes, while IMeta records ignore them"
     (let [opts (eb/options {:encoders {Volatile deref
@@ -607,6 +698,12 @@
       Symbol
       Var
       clojure.lang.PersistentVector
+      clojure.lang.APersistentMap
+      clojure.lang.APersistentSet
+      clojure.lang.APersistentVector
+      clojure.lang.AMapEntry
+      (class (vector-of :int))
+      (class (seq (int-array [1])))
       Date
       Timestamp
       java.sql.Date
@@ -643,6 +740,9 @@
       HashMap
       ArrayList
       HashSet
+      (class (List/of 1))
+      (class (Set/of 1))
+      (class (Map/of :a 1))
       AbstractMap$SimpleEntry))
 
   (testing "custom encoders on ancestor interfaces never hijack built-in concrete types"
@@ -654,8 +754,10 @@
                           Runnable (constantly :hijacked-runnable)}
                          (map (fn [c] [c (constantly :hijacked-const)]))
                          extra-ifaces)
-          opts (eb/options {:encoders encoders})]
-      (are [v] (Arrays/equals ^bytes (eb/serialize v) ^bytes (eb/serialize v opts))
+          raw-opts {:encoders encoders}
+          opts (eb/options raw-opts)]
+      (are [v] (and (Arrays/equals ^bytes (eb/serialize v) ^bytes (eb/serialize v opts))
+                    (Arrays/equals ^bytes (eb/serialize v) ^bytes (eb/serialize v raw-opts)))
         true
         (byte 1)
         (short 1)
@@ -670,11 +772,28 @@
         String
         #'clojure.core/inc
         DayOfWeek/MONDAY
-        (Instant/ofEpochSecond 123))
+        TimeUnit/SECONDS
+        (Instant/ofEpochSecond 123)
+        (LocalDate/of 2026 12 11)
+        (LocalTime/of 9 30)
+        (LocalDateTime/of 2026 12 11 9 30)
+        (OffsetDateTime/parse "2026-01-01T00:00:00Z")
+        (OffsetTime/parse "09:30:00Z")
+        (ZonedDateTime/parse "2026-01-01T00:00:00Z[UTC]")
+        ZoneOffset/UTC
+        (Duration/ofSeconds 5)
+        (Period/ofDays 3)
+        (Year/of 2026)
+        (YearMonth/of 2026 12)
+        (MonthDay/of 12 11)
+        (UUID/fromString "550e8400-e29b-41d4-a716-446655440000")
+        (URI. "https://example.com")
+        #"abc")
       (is (all-equal? [1 (byte 1) (short 1) (int 1) 1.0 (float 1.0)] opts))))
 
   (testing "invalid options, encoder configs, and cyclic/self-returning encoders fail clearly"
     (is (identical? (eb/options nil) (eb/options {})))
+    (is (identical? (eb/options nil) (eb/options {:encoders {}})))
     (let [compiled (eb/options {:include-meta? true})]
       (is (identical? compiled (eb/options compiled))))
 
@@ -682,7 +801,9 @@
       #(eb/options :not-a-map)
       #(eb/options {:include-meta true})
       #(eb/options {:encoders [:not-a-map]})
+      #(eb/options {:encoders {nil identity}})
       #(eb/options {:encoders {:not-a-class identity}})
+      #(eb/options {:encoders {CustomType nil}})
       #(eb/options {:encoders {CustomType "not-a-fn"}})
       #(eb/serialize [1 2] :not-opts)
       #(eb/serialize [1 2] {:include-meta true})
@@ -787,22 +908,61 @@
     (is (thrown-with-msg? IllegalArgumentException #"null" (eb/write-to nil [1 2])))))
 
 (deftest fallback-clojure-interfaces-and-cycles-test
-  (testing "non-java.util IPersistentMap, IPersistentSet, and non-Iterable Sequential match standard equivalents"
-    (let [backing-map {:b 2 :a 1}
-          custom-pmap (reify IPersistentMap
-                        (count [_] (count backing-map))
-                        (seq [_] (seq backing-map)))
-          backing-set #{:b :a}
-          custom-pset (reify IPersistentSet
-                        (count [_] (count backing-set))
-                        (seq [_] (seq backing-set)))
+  (testing "non-java.util IPersistentMap, IPersistentSet, IRecord, and non-Iterable Sequential match standard equivalents"
+    (let [mk-pmap (fn [backing]
+                    (reify IPersistentMap
+                      (count [_] (count backing))
+                      (seq [_] (seq backing))))
+          mk-pset (fn [backing]
+                    (reify IPersistentSet
+                      (count [_] (count backing))
+                      (seq [_] (seq backing))))
+          rec-pmap1 (reify IRecord
+                      IPersistentMap
+                      (count [_] 2)
+                      (seq [_] (seq {:a 1 :b 2})))
+          ;; Under-reporting count/size collections exercise SortFrame slice/val array growth
+          under-entries (mapv (fn [i] [i (* 2 i)]) (range 25))
+          under-pmap (reify IPersistentMap
+                       (count [_] 2)
+                       (seq [_] (seq (into {} under-entries))))
+          under-pset (reify IPersistentSet
+                       (count [_] 2)
+                       (seq [_] (seq (set (range 25)))))
+          under-jset (proxy [java.util.AbstractSet] []
+                       (size [] 2)
+                       (iterator [] (.iterator ^Collection (vec (range 25)))))
+          under-jmap (proxy [java.util.AbstractMap] []
+                       (size [] 2)
+                       (entrySet [] (set (map (fn [[k v]] (Map/entry k v)) under-entries))))
+          under-ikv (reify IPersistentMap
+                      clojure.lang.IKVReduce
+                      (count [_] 2)
+                      (kvreduce [_ f init]
+                        (reduce (fn [acc [k v]] (f acc k v)) init under-entries)))
           custom-seq (reify Sequential
                        clojure.lang.Seqable
                        (seq [_] (seq [1 2 3])))]
       (are [a b] (bytes= a b)
-        custom-pmap {:a 1 :b 2}
-        custom-pset #{:a :b}
-        custom-seq [1 2 3])))
+        (mk-pmap {}) {}
+        (mk-pmap {:a 1}) {:a 1}
+        (mk-pmap {:b 2 :a 1}) {:a 1 :b 2}
+        (mk-pset #{}) #{}
+        (mk-pset #{:a}) #{:a}
+        (mk-pset #{:b :a}) #{:a :b}
+        under-pmap (into {} under-entries)
+        under-jmap (into {} under-entries)
+        under-ikv (into {} under-entries)
+        under-pset (set (range 25))
+        under-jset (set (range 25))
+        custom-seq [1 2 3])
+      ;; Non-java.util.Map IRecord stays distinct from plain map
+      (is (not (bytes= rec-pmap1 {:a 1 :b 2})))
+      ;; Oversized map/set (> 4096 entries and > 64 KiB element) exercises SortFrame trimming
+      (let [big-map (into {} (map (fn [i] [i i]) (range 4200)))
+            big-set (into #{(apply str (repeat 70000 "x"))} (range 4200))]
+        (is (bytes= big-map (into (sorted-map) big-map)))
+        (is (bytes= big-set (HashSet. ^Collection (vec big-set)))))))
 
   (testing "cyclic structures, invalid Ratio/BigDecimal, and bare markers throw IllegalArgumentException"
     (let [cyclic-list (ArrayList.)
@@ -819,6 +979,7 @@
         (Ratio. BigInteger/ONE BigInteger/ZERO)
         (Ratio. BigInteger/ZERO BigInteger/ZERO)
         (BigDecimal. BigInteger/ONE Integer/MIN_VALUE)
+        (BigDecimal. (BigInteger/valueOf -1) Integer/MIN_VALUE)
         (BigDecimal. BigInteger/TEN Integer/MIN_VALUE)
         (BigDecimal. (.shiftLeft BigInteger/ONE 100) Integer/MIN_VALUE)))))
 
@@ -1018,6 +1179,20 @@
         (eb/write-to out {:k (apply str (repeat 40000 "b"))})
         (is (> (count @chunks) 2))
         (is (every? #(<= % 16384) @chunks)))
+
+      ;; Huge serialize (> 64 KiB) followed by write-to MessageDigest trims buffer to <= 16 KiB
+      (eb/serialize (apply str (repeat 40000 "a")))
+      (let [v [(apply str (repeat 500 "a")) (byte-array 16000)]
+            expected (eb/serialize v)
+            expected-hash (.digest (doto (MessageDigest/getInstance "SHA-256") (.update expected)))
+            md (MessageDigest/getInstance "SHA-256")
+            baos (ByteArrayOutputStream.)]
+        (eb/write-to md v)
+        ;; Also test streaming flush + grow from a freshly trimmed 512B buffer
+        (eb/serialize (apply str (repeat 80000 "a")))
+        (eb/write-to baos v)
+        (is (Arrays/equals expected-hash (.digest md)))
+        (is (Arrays/equals expected (.toByteArray baos))))
 
       ;; Alternating :include-meta? and custom :encoders must never leak options
       (dotimes [_ 5]
