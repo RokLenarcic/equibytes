@@ -1,5 +1,6 @@
 package equibytes;
 
+import clojure.lang.Namespace;
 import clojure.lang.Symbol;
 import clojure.lang.Var;
 
@@ -54,13 +55,20 @@ final class ValueEncoders {
     }
 
     static void writeSqlTimestamp(ByteBuf buf, Timestamp ts) {
-        long epochSec = Math.floorDiv(ts.getTime(), 1000L);
+        long ms = ts.getTime();
+        int nanos = ts.getNanos();
+        if (nanos < 0 || nanos > 999_999_999 || Math.floorMod(ms, 1000L) != (nanos / 1_000_000)) {
+            throw new IllegalArgumentException(
+                    "Cannot canonically serialize Timestamp with inconsistent millis/nanos (ms="
+                            + ms + ", nanos=" + nanos + ")");
+        }
+        long epochSec = Math.floorDiv(ms, 1000L);
         buf.ensureCapacity(13);
         byte[] data = buf.data;
         int p = buf.pos;
         data[p] = (byte) WireTags.TAG_DATE;
         ByteBuf.LONG_BE.set(data, p + 1, epochSec);
-        ByteBuf.INT_BE.set(data, p + 9, ts.getNanos());
+        ByteBuf.INT_BE.set(data, p + 9, nanos);
         buf.pos = p + 13;
     }
 
@@ -205,6 +213,10 @@ final class ValueEncoders {
             throw new IllegalArgumentException("Cannot canonically serialize non-interned Var");
         }
         Symbol nsName = v.ns.getName();
+        if (Namespace.find(nsName) != v.ns || v.ns.findInternedVar(v.sym) != v) {
+            throw new IllegalArgumentException(
+                    "Cannot canonically serialize unmapped or stale Var: " + v);
+        }
         String qualifier = nsName.getNamespace();
         if (qualifier == null) {
             buf.writeByte(WireTags.TAG_VAR);

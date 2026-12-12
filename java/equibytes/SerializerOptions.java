@@ -253,6 +253,15 @@ public final class SerializerOptions {
         }
     }
 
+    private static boolean isStandardJdkModule(Class<?> cls) {
+        Module module = cls.getModule();
+        if (module == null || !module.isNamed()) {
+            return false;
+        }
+        String moduleName = module.getName();
+        return moduleName.startsWith("java.") || moduleName.startsWith("jdk.");
+    }
+
     private static boolean isDisallowedEncoderKey(Class<?> cls) {
         if (cls.isPrimitive() || cls.isArray()) {
             return true;
@@ -269,13 +278,13 @@ public final class SerializerOptions {
                 || BigDecimal.class.isAssignableFrom(cls)) {
             return true;
         }
-        String name = cls.getName();
-        if (name.startsWith("java.util.")
+        if (isStandardJdkModule(cls)
                 && (Map.class.isAssignableFrom(cls)
                 || Collection.class.isAssignableFrom(cls)
                 || Map.Entry.class.isAssignableFrom(cls))) {
             return true;
         }
+        String name = cls.getName();
         if ((name.startsWith("clojure.lang.") || name.startsWith("clojure.core."))
                 && (Map.class.isAssignableFrom(cls)
                 || Collection.class.isAssignableFrom(cls)

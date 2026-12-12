@@ -85,8 +85,18 @@
                         (.getName (class opts)))))))
 
 (defn serialize
-  "Returns a canonical byte array representing `x` such that values equal under
-  Clojure's `=` (and transitive numeric `==`) produce identical byte sequences.
+  "Returns a canonical byte array representing `x` under Equibytes' transitive,
+  value-based equivalence relation: aligned with Clojure's `=` and transitive
+  numeric `==` (via reduced rationals), independent of unordered-collection
+  iteration order or concrete implementation.
+
+  Where Clojure's `=` or Java's `.equals` is non-symmetric, non-transitive, or
+  comparator-dependent, Equibytes preserves a clean equivalence relation
+  instead—for example, custom-comparator sorted collections compare by entry
+  values rather than comparator equivalence, `1/3` stays distinct from
+  `0.3333333333333333` even inside sorted collections, and `java.util.Date`
+  matches `java.sql.Timestamp` only when both represent the exact same
+  instant including sub-millisecond nanoseconds.
 
   `opts` may be `nil`, an options map, or a pre-compiled object returned by
   [[options]]."
@@ -100,10 +110,12 @@
   may be a `java.io.OutputStream` or a `java.security.MessageDigest`. Returns
   `sink`.
 
-  Sequentials, arrays, strings, and distinct-key map values stream in bounded
-  chunk buffers rather than materializing the full output in memory. Unordered
-  sets (with >= 2 elements), map keys, and tied-key map values buffer their
-  serialized entries in scratch memory to sort them before emitting.
+  Sequentials, arrays, strings, and distinct-key map values stream through
+  bounded internal chunk buffers rather than materializing the full output in
+  memory (pre-existing `byte[]` values and buffered sorted entries are
+  forwarded directly to `sink` without extra copying). Unordered sets (with
+  >= 2 elements), map keys, and tied-key map values buffer their serialized
+  entries in scratch memory to sort them before emitting.
 
   Because bytes are flushed incrementally, if serialization fails midway (for
   example on an unsupported nested value), partial bytes may have already been

@@ -477,7 +477,18 @@
            (doto (Timestamp. 1000) (.setNanos 123457))
            (Date. Long/MIN_VALUE)
            (doto (Timestamp. Long/MIN_VALUE) (.setNanos 192000001))
-           (Instant/ofEpochMilli 1000)])))
+           (Date. Long/MAX_VALUE)
+           (doto (Timestamp. Long/MAX_VALUE) (.setNanos 0))
+           (Instant/ofEpochMilli 1000)]))
+
+    ;; Overflow-corrupted or inconsistent sql.Timestamp values must fail rather than collide
+    (are [ts] (thrown? IllegalArgumentException (eb/serialize ts))
+      (doto (Timestamp. Long/MIN_VALUE) (.setNanos 0))
+      (doto (Timestamp. Long/MIN_VALUE) (.setNanos 191999999))
+      (doto (Timestamp. Long/MAX_VALUE) (.setNanos 999999999))
+      (doto (Timestamp. Long/MAX_VALUE) (.setNanos 808000000))
+      (proxy [Timestamp] [0] (getNanos [] -1))
+      (proxy [Timestamp] [0] (getNanos [] 1000000000))))
 
   (testing "java.time value types match their .equals contracts"
     (are [group] (all-equal? group)
@@ -583,14 +594,28 @@
            (tagged-literal 'my/tag {:a 1}) (tagged-literal 'other/tag {:a 1}) ['my/tag {:a 1}]
            (reader-conditional '(:clj 1) false) (reader-conditional '(:clj 1) true) '(:clj 1)])))
 
-  (testing "Vars preserve both parts of the namespace symbol"
+  (testing "Vars preserve both parts of the namespace symbol and reject unmapped or removed-ns Vars"
     (let [suffix (str (gensym "equibytes-var-test-"))
           names [(symbol "a" suffix) (symbol "x" suffix) (symbol suffix)
-                 (symbol nil (str "a/" suffix))]]
+                 (symbol nil (str "a/" suffix))]
+          stale-ns-sym (gensym "equibytes-stale-var-ns-")]
       (try
         (is (all-distinct? (mapv #(intern (create-ns %) 'k) names)))
+        (let [ns1 (create-ns stale-ns-sym)
+              v1 (intern ns1 'x 1)]
+          (ns-unmap ns1 'x)
+          (is (thrown? IllegalArgumentException (eb/serialize v1)))
+          (let [v2 (intern ns1 'x 2)]
+            (is (bytes= v2 v2))
+            (is (thrown? IllegalArgumentException (eb/serialize v1)))
+            (remove-ns stale-ns-sym)
+            (is (thrown? IllegalArgumentException (eb/serialize v2)))
+            (let [ns2 (create-ns stale-ns-sym)
+                  v3 (intern ns2 'x 3)]
+              (is (bytes= v3 v3))
+              (is (thrown? IllegalArgumentException (eb/serialize v2))))))
         (finally
-          (run! remove-ns names))))))
+          (run! remove-ns (conj names stale-ns-sym)))))))
 
 (deftest arrays-test
   (testing "all Java array types serialize canonically by content"
@@ -792,7 +817,10 @@
       (class (List/of 1))
       (class (Set/of 1))
       (class (Map/of :a 1))
-      AbstractMap$SimpleEntry))
+      AbstractMap$SimpleEntry
+      javax.management.AttributeList
+      javax.swing.UIDefaults
+      java.awt.RenderingHints))
 
   (testing "custom encoders on ancestor interfaces never hijack built-in concrete types"
     (let [extra-ifaces (keep (fn [cn]
@@ -867,8 +895,9 @@
       #(eb/serialize [1 2] :not-opts)
       #(eb/serialize [1 2] {:include-meta true})
       #(eb/serialize [1 2] {:encoders [:not-a-map]})
-      #(eb/serialize (->CustomType 1 2) {:encoders {CustomType identity}})
-      #(eb/serialize (->CustomType 1 2) {:encoders {CustomType (fn [x] [x])}}))))
+      #(eb/serialize (->CustomType 1 2) {:encoders {CustomType identity}}))
+    (is (thrown? StackOverflowError
+                 (eb/serialize (->CustomType 1 2) {:encoders {CustomType (fn [x] [x])}})))))
 
 (deftest framing-non-collision-test
   (testing "structurally distinct values never collide"
@@ -951,7 +980,10 @@
       ;; Colliding-key map still canonicalizes identically across insertion orders
       (is (bytes= tied-map-1 tied-map-2))
 
-      ;; Verify bounded streaming chunks on a large map with large values
+      ;; Verify internal streaming buffers flush in bounded (<= 16 KiB) chunks when
+      ;; streaming generated output (strings, primitive arrays, seqs); pre-existing
+      ;; byte[] values and buffered sorted slices intentionally pass through directly
+      ;; via ByteBuf.writeDirect without redundant copying.
       (let [chunks (atom [])
             out (proxy [OutputStream] []
                   (write
@@ -1000,27 +1032,43 @@
           rec-jmap (proxy [java.util.AbstractMap IRecord] []
                      (entrySet [] #{(Map/entry :a 1) (Map/entry :b 2)}))
           ;; Under-reporting count/size collections exercise SortFrame slice/val array growth
-          under-entries (mapv (fn [i] [i (* 2 i)]) (range 25))
-          under-pmap (reify IPersistentMap
-                       (count [_] 2)
-                       (seq [_] (seq (into {} under-entries))))
-          under-pset (reify IPersistentSet
-                       (count [_] 2)
-                       (seq [_] (seq (set (range 25)))))
-          under-jset (proxy [java.util.AbstractSet] []
-                       (size [] 2)
-                       (iterator [] (.iterator ^Collection (vec (range 25)))))
-          under-jmap (proxy [java.util.AbstractMap] []
-                       (size [] 2)
-                       (entrySet [] (set (map (fn [[k v]] (Map/entry k v)) under-entries))))
-          under-ikv (reify IPersistentMap
-                      clojure.lang.IKVReduce
-                      (count [_] 2)
-                      (kvreduce [_ f init]
-                        (reduce (fn [acc [k v]] (f acc k v)) init under-entries)))
+          under-entries (mapv (fn [i] [i (* 2 i)]) (range 40))
+          mk-under-pmap (fn [reported]
+                          (reify IPersistentMap
+                            (count [_] reported)
+                            (seq [_] (seq (into {} under-entries)))))
+          mk-under-pset (fn [reported]
+                          (reify IPersistentSet
+                            (count [_] reported)
+                            (seq [_] (seq (set (range 40))))))
+          mk-under-jset (fn [reported]
+                          (proxy [java.util.AbstractSet] []
+                            (size [] reported)
+                            (iterator [] (.iterator ^Collection (vec (range 40))))))
+          mk-under-jmap (fn [reported]
+                          (proxy [java.util.AbstractMap] []
+                            (size [] reported)
+                            (entrySet [] (set (map (fn [[k v]] (Map/entry k v)) under-entries)))))
+          mk-under-ikv (fn [reported]
+                         (reify IPersistentMap
+                           clojure.lang.IKVReduce
+                           (count [_] reported)
+                           (kvreduce [_ f init]
+                             (reduce (fn [acc [k v]] (f acc k v)) init under-entries))))
+          over-empty-pmap (reify IPersistentMap (count [_] 5) (seq [_] nil))
+          over-empty-pset (reify IPersistentSet (count [_] 5) (seq [_] nil))
+          over-empty-jset (proxy [java.util.AbstractSet] []
+                            (size [] 5)
+                            (iterator [] (.iterator ^Collection [])))
+          over-empty-jmap (proxy [java.util.AbstractMap] []
+                            (size [] 5)
+                            (entrySet [] #{}))
           custom-seq (reify Sequential
                        clojure.lang.Seqable
                        (seq [_] (seq [1 2 3])))]
+      ;; Prime thread-local SortFrame with a 32-element set (slices.length=32, vals=nil)
+      ;; before serializing under-reporting maps (testing slices/vals capacity sync across reuse)
+      (is (bytes= (set (range 32)) (HashSet. ^Collection (vec (range 32)))))
       (are [a b] (bytes= a b)
         (mk-pmap {}) {}
         (mk-pmap {:a 1}) {:a 1}
@@ -1028,11 +1076,20 @@
         (mk-pset #{}) #{}
         (mk-pset #{:a}) #{:a}
         (mk-pset #{:b :a}) #{:a :b}
-        under-pmap (into {} under-entries)
-        under-jmap (into {} under-entries)
-        under-ikv (into {} under-entries)
-        under-pset (set (range 25))
-        under-jset (set (range 25))
+        (mk-under-pmap 2) (into {} under-entries)
+        (mk-under-pmap 1) (into {} under-entries)
+        (mk-under-jmap 2) (into {} under-entries)
+        (mk-under-jmap 1) (into {} under-entries)
+        (mk-under-ikv 2) (into {} under-entries)
+        (mk-under-ikv 1) (into {} under-entries)
+        (mk-under-pset 2) (set (range 40))
+        (mk-under-pset 1) (set (range 40))
+        (mk-under-jset 2) (set (range 40))
+        (mk-under-jset 1) (set (range 40))
+        over-empty-pmap {}
+        over-empty-pset #{}
+        over-empty-jset #{}
+        over-empty-jmap {}
         custom-seq [1 2 3])
       ;; Non-defrecord IRecord implementations stay distinct from plain maps
       (is (not (bytes= rec-pmap1 {:a 1 :b 2})))
@@ -1045,16 +1102,20 @@
         (is (bytes= big-map (into (sorted-map) big-map)))
         (is (bytes= big-set (HashSet. ^Collection (vec big-set)))))))
 
-  (testing "cyclic structures, invalid Ratio/BigDecimal, and bare markers throw IllegalArgumentException"
+  (testing "cyclic structures throw StackOverflowError, while invalid Ratio/BigDecimal and bare markers throw IllegalArgumentException"
     (let [cyclic-list (ArrayList.)
           cyclic-arr (object-array 1)
+          cyclic-map (doto (HashMap.) (.put :a 1))
           bare-record (reify IRecord)
           bare-sequential (reify Sequential)]
       (.add cyclic-list cyclic-list)
       (aset cyclic-arr 0 cyclic-arr)
-      (are [v] (thrown? IllegalArgumentException (eb/serialize v))
+      (.put cyclic-map :self cyclic-map)
+      (are [v] (thrown? StackOverflowError (eb/serialize v))
         cyclic-list
         cyclic-arr
+        cyclic-map)
+      (are [v] (thrown? IllegalArgumentException (eb/serialize v))
         bare-record
         bare-sequential
         (Ratio. BigInteger/ONE BigInteger/ZERO)
@@ -1066,6 +1127,19 @@
         (BigDecimal. BigInteger/ONE Integer/MAX_VALUE)
         (BigDecimal. BigInteger/ONE 100001)
         (BigDecimal. BigInteger/ONE -100001)))
+
+    (testing "deep non-cyclic nesting (including > 64-deep PersistentHashMap keys) serializes cleanly"
+      (let [nested-phm-keys (reduce (fn [acc i] (assoc (zipmap (range 20) (range 20)) acc i))
+                                    :leaf
+                                    (range 70))
+            nested-jmaps (reduce (fn [acc i] (doto (HashMap.) (.put :a i) (.put :b acc)))
+                                 :leaf
+                                 (range 1100))
+            nested-cmaps (reduce (fn [acc i] {:a i :b acc})
+                                 :leaf
+                                 (range 1100))]
+        (is (bytes= nested-phm-keys nested-phm-keys))
+        (is (bytes= nested-jmaps nested-cmaps))))
 
     (testing ":max-bigdecimal-scale option controls BigDecimal scale limit"
       (let [zero-opts (eb/options {:max-bigdecimal-scale 0})
@@ -1309,7 +1383,47 @@
         (is (Arrays/equals with-meta-ref (eb/serialize x meta-opts)))
         (is (Arrays/equals no-meta-ref (eb/serialize x)))
         (is (Arrays/equals c1-ref (eb/serialize (->CustomType 1 2) c1-opts)))
-        (is (Arrays/equals c2-ref (eb/serialize (->CustomType 1 2) c2-opts))))))
+        (is (Arrays/equals c2-ref (eb/serialize (->CustomType 1 2) c2-opts))))
+
+      ;; Fresh thread: 32-element set (slices=32, vals=null) followed by under-reporting maps,
+      ;; plus under-reporting sets on a clean frame to exercise slice growth
+      (let [entries (mapv (fn [i] [i (* 2 i)]) (range 40))
+            expected-map (eb/serialize (into {} entries))
+            expected-set (eb/serialize (set (range 40)))
+            under-pmap (reify IPersistentMap
+                         (count [_] 2)
+                         (seq [_] (seq (into {} entries))))
+            under-jmap (proxy [java.util.AbstractMap] []
+                         (size [] 2)
+                         (entrySet [] (set (map (fn [[k v]] (Map/entry k v)) entries))))
+            under-ikv (reify IPersistentMap
+                        clojure.lang.IKVReduce
+                        (count [_] 2)
+                        (kvreduce [_ f init]
+                          (reduce (fn [acc [k v]] (f acc k v)) init entries)))
+            under-pset (reify IPersistentSet
+                         (count [_] 2)
+                         (seq [_] (seq (set (range 40)))))
+            under-jset (proxy [java.util.AbstractSet] []
+                         (size [] 2)
+                         (iterator [] (.iterator ^Collection (vec (range 40)))))
+            run-on-fresh-thread (fn [f]
+                                  (let [p (promise)]
+                                    (.start (Thread. ^Runnable
+                                                     (fn []
+                                                       (deliver p (try [:ok (f)]
+                                                                       (catch Throwable t [:err t]))))))
+                                    (let [[status v] @p]
+                                      (if (= status :ok) v (throw v)))))]
+        (is (every? #(Arrays/equals expected-map ^bytes %)
+                    (for [m [under-pmap under-jmap under-ikv]]
+                      (run-on-fresh-thread
+                        (fn []
+                          (eb/serialize (set (range 32)))
+                          (eb/serialize m))))))
+        (is (every? #(Arrays/equals expected-set ^bytes %)
+                    (for [s [under-pset under-jset]]
+                      (run-on-fresh-thread #(eb/serialize s))))))))
 
   (testing "throwing mid-serialization leaves parked serializer clean for subsequent calls"
     (let [ref-val {:a #{1 2 3} :b [4 5 {:c 6 :d 7}]}
@@ -1323,9 +1437,13 @@
       ;; Throw inside nested map/set (scratch buffers acquired)
       (is (thrown? IllegalArgumentException (eb/serialize {:a 1 :b #{:x (atom 1)}})))
       (is (Arrays/equals ref-bytes (eb/serialize ref-val)))
-      ;; Throw on cycle (nestingDepth at max)
-      (is (thrown? IllegalArgumentException (eb/serialize cyclic)))
-      (is (Arrays/equals ref-bytes (eb/serialize ref-val)))
+      ;; Throw on cycle (StackOverflowError unwinds active frames cleanly)
+      (let [cyclic-map (doto (HashMap.) (.put :a 1))]
+        (.put cyclic-map :self cyclic-map)
+        (is (thrown? StackOverflowError (eb/serialize cyclic)))
+        (is (Arrays/equals ref-bytes (eb/serialize ref-val)))
+        (is (thrown? StackOverflowError (eb/serialize cyclic-map)))
+        (is (Arrays/equals ref-bytes (eb/serialize ref-val))))
       ;; Throw on failing OutputStream (sink attached)
       (is (thrown? IOException (eb/write-to failing-out ref-val)))
       (let [baos (ByteArrayOutputStream.)]

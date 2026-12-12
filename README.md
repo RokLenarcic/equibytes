@@ -2,9 +2,10 @@
 
 Equibytes is a Clojure library for canonical byte serialization (intended for
 hashing and deterministic byte comparison, not deserialization). Supported
-values that compare equal under Clojure's `=` (and transitive numeric `==`)
-produce identical byte representations—for example, `[1 2]` and `'(1 2)`,
-`{:a 1 :b 2}` and `{:b 2 :a 1}`, or `0.1`, `0.1M`, and `1/10`.
+values serialize under a transitive, value-based equivalence relation aligned
+with Clojure's `=` and transitive numeric `==`—for example, `[1 2]` and
+`'(1 2)`, `{:a 1 :b 2}` and `{:b 2 :a 1}`, or `0.1`, `0.1M`, and `1/10`
+produce identical bytes.
 
 ## Supported Types
 
@@ -20,7 +21,7 @@ produce identical byte representations—for example, `[1 2]` and `'(1 2)`,
   `LocalDate`, `LocalTime`, `LocalDateTime`, `OffsetDateTime`, `OffsetTime`,
   `ZonedDateTime`, `ZoneId`/`ZoneOffset`, `Duration`, `Period`, `Year`,
   `YearMonth`, `MonthDay`)
-- `Enum`, `Pattern`, `URI`, `Class`, interned `Var`, `TaggedLiteral`, `ReaderConditional`
+- `Enum`, `Pattern`, `URI`, `Class`, currently interned `Var`, `TaggedLiteral`, `ReaderConditional`
 - All Java primitive arrays (`byte[]`..`double[]`) and `Object[]`
 
 ## Usage
@@ -49,6 +50,25 @@ produce identical byte representations—for example, `[1 2]` and `'(1 2)`,
 
 ## Notes & Caveats
 
+- **Canonical equivalence contract:** Deterministic byte serialization defines
+  a reflexive, symmetric, and transitive equivalence relation. Where Clojure's
+  `=` or Java's `.equals` is non-symmetric, non-transitive, or
+  comparator-dependent, Equibytes intentionally follows value-based canonical
+  equivalence instead:
+  - **Custom-comparator sorted collections** (`sorted-map-by`, `sorted-set-by`,
+    `TreeMap`, `TreeSet`): elements and map entries are canonicalized by their
+    own values, ignoring comparator-defined equivalence (e.g., case-insensitive
+    sorted maps containing `"a"` vs `"A"` serialize distinctly).
+  - **Lossy numeric `compare` in sorted collections:** `sorted-set`/`sorted-map`
+    rely on `RT.compare`, which can coerce `Ratio` to `double` (making
+    `(sorted-set 1/3)` equal to `(sorted-set 0.3333333333333333)` under `=`),
+    whereas Equibytes keeps distinct rationals distinct (`1/3` ≠
+    `0.3333333333333333`).
+  - **Asymmetric `Date` vs `Timestamp`:** Java's `Date.equals(Timestamp)`
+    ignores sub-millisecond nanoseconds (while `Timestamp.equals(Date)` is
+    always `false`). Equibytes encodes both as `(epochSecond, nano)` under one
+    canonical tag, so they match if and only if they represent the exact same
+    instant including nanoseconds.
 - **Cross-JDK floating-point stability:** Finite `Float` and `Double` values are
   canonicalized via a built-in Schubfach (shortest round-trip decimal) encoder
   matching JDK 19+ (`Double.toString` / JDK-4511638) before reduction to a
@@ -58,6 +78,11 @@ produce identical byte representations—for example, `[1 2]` and `'(1 2)`,
   `IllegalArgumentException` to prevent huge `BigInteger` allocations from
   compact exponential literals. Override with `:max-bigdecimal-scale` in `opts`
   or `equibytes.core/options`.
+- **Recursive traversal & cycles:** Like Clojure's `=`, `hash`, and `pr-str`,
+  serialization recurses on the JVM call stack without an artificial nesting
+  limit; cyclic mutable Java structures or infinitely recursive custom encoders
+  throw `StackOverflowError` (custom encoders that directly return their input
+  object fail immediately with `IllegalArgumentException`).
 - **Custom encoders:** Custom `:encoders` are intended for domain types
   (`deftype`s, Java classes, user interfaces, custom `Map$Entry` subtypes, etc.).
   Registering encoders for primitives, arrays, `IMeta` types, records, dates,

@@ -250,6 +250,11 @@ final class ByteBuf {
             return;
         }
         if (streaming && len >= STREAM_MAX_CHUNK) {
+            // Intentional pass-through: STREAM_MAX_CHUNK bounds ByteBuf's internal
+            // streaming buffer memory, not individual OutputStream.write /
+            // MessageDigest.update call sizes. `src` is already a contiguous byte[]
+            // in memory (e.g. a caller byte[] or buffered SortFrame slice), so
+            // forwarding it directly avoids redundant copying and extra sink calls.
             flush();
             writeDirect(src, off, len);
             return;
