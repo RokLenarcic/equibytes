@@ -15,10 +15,12 @@ import clojure.lang.IPersistentList;
 import clojure.lang.IPersistentMap;
 import clojure.lang.IPersistentSet;
 import clojure.lang.IPersistentVector;
+import clojure.lang.IProxy;
 import clojure.lang.IRecord;
 import clojure.lang.IReduce;
 import clojure.lang.IReduceInit;
 import clojure.lang.ISeq;
+import clojure.lang.IType;
 import clojure.lang.Indexed;
 import clojure.lang.Keyword;
 import clojure.lang.MapEntry;
@@ -145,7 +147,8 @@ public final class SerializerOptions {
             // Broad Clojure interfaces & structural types
             IFn.class,
             AFn.class,
-            IRecord.class,
+            IProxy.class,
+            IType.class,
             Named.class,
             Sequential.class,
             Seqable.class,
@@ -258,6 +261,7 @@ public final class SerializerOptions {
             return true;
         }
         if (IMeta.class.isAssignableFrom(cls)
+                || IRecord.class.isAssignableFrom(cls)
                 || Date.class.isAssignableFrom(cls)
                 || ZoneId.class.isAssignableFrom(cls)
                 || Enum.class.isAssignableFrom(cls)
@@ -272,7 +276,7 @@ public final class SerializerOptions {
                 || Map.Entry.class.isAssignableFrom(cls))) {
             return true;
         }
-        if (name.startsWith("clojure.lang.")
+        if ((name.startsWith("clojure.lang.") || name.startsWith("clojure.core."))
                 && (Map.class.isAssignableFrom(cls)
                 || Collection.class.isAssignableFrom(cls)
                 || Sequential.class.isAssignableFrom(cls)
@@ -319,7 +323,7 @@ public final class SerializerOptions {
 
     /**
      * Deterministic resolution:
-     * 0. Built-in / disallowed concrete types (arrays, IMeta, built-in scalars/values,
+     * 0. Built-in / disallowed concrete types (arrays, IMeta, records, built-in scalars/values,
      *    dates, java.time, Enum, standard JDK/Clojure collections) always use built-in dispatch
      * 1. Exact class match in custom encoders
      * 2. Closest superclass match in custom encoders

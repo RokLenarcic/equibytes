@@ -1,8 +1,9 @@
 (ns equibytes.core-test
   (:require [clojure.test :refer [deftest is testing are]]
             [equibytes.core :as eb])
-  (:import [clojure.lang Atom IFn IMeta IObj IPersistentMap IPersistentSet IRecord
+  (:import [clojure.lang Atom Delay IFn IMeta IObj IPersistentMap IPersistentSet IProxy IRecord IType
                          MapEntry PersistentQueue Ratio Sequential Symbol Var Volatile]
+           [equibytes CanonicalSerializer SerializerOptions]
            [java.io ByteArrayOutputStream IOException OutputStream Serializable]
            [java.math BigDecimal BigInteger]
            [java.net URI URL]
@@ -13,7 +14,7 @@
                       MonthDay OffsetDateTime OffsetTime Period Year YearMonth
                       ZoneId ZoneOffset ZonedDateTime]
            [java.util AbstractMap$SimpleEntry ArrayList Arrays Collection Comparator Date
-                      HashMap HashSet LinkedHashMap LinkedHashSet LinkedList List Map
+                      EnumMap EnumSet HashMap HashSet LinkedHashMap LinkedHashSet LinkedList List Map
                       Map$Entry Optional Random Set TreeMap TreeSet UUID]
            [java.util.concurrent Callable Executors TimeUnit]
            [java.util.regex Pattern]))
@@ -250,6 +251,8 @@
        (List/of 1 2 3)
        (List/of (int 1) (short 2) 3N)
        (subvec [0 1 2 3 4] 1 4)
+       (eduction (map inc) [0 1 2])
+       (rseq [3 2 1])
        (ArrayList. ^Collection (vec [(int 1) (short 2) 3N]))
        (vector-of :byte 1 2 3)
        (vector-of :short 1 2 3)
@@ -312,6 +315,7 @@
       (are [group] (all-equal? group)
         [#{} (hash-set) (sorted-set) (HashSet.) (LinkedHashSet.) (TreeSet.) (Set/of)]
         [#{:x} (sorted-set :x) (HashSet. [:x]) (TreeSet. [:x]) (Set/of :x)]
+        [#{DayOfWeek/MONDAY DayOfWeek/FRIDAY} (EnumSet/of DayOfWeek/MONDAY DayOfWeek/FRIDAY)]
 
         [#{:a :b :c}
          (hash-set :c :a :b)
@@ -357,6 +361,9 @@
       (are [group] (all-equal? group)
         [{} (hash-map) (array-map) (sorted-map) (HashMap.) (LinkedHashMap.) (TreeMap.) (Map/of)]
         [{:a 1} (sorted-map :a 1) (doto (HashMap.) (.put :a 1)) (doto (TreeMap.) (.put :a 1)) (Map/of :a 1)]
+        [{DayOfWeek/MONDAY 1 DayOfWeek/FRIDAY 5}
+         (doto (EnumMap. DayOfWeek) (.put DayOfWeek/FRIDAY 5) (.put DayOfWeek/MONDAY 1))]
+        (let [m (bean (Date. 0))] [m (into {} m)])
 
         [{:a 1 :b 2 :c 3}
          (array-map :c 3 :a 1 :b 2)
@@ -570,7 +577,16 @@
           [String Long Long/TYPE (class (byte-array 0)) "java.lang.String"
            #'clojure.core/inc #'clojure.core/dec 'clojure.core/inc :clojure.core/inc
            (tagged-literal 'my/tag {:a 1}) (tagged-literal 'other/tag {:a 1}) ['my/tag {:a 1}]
-           (reader-conditional '(:clj 1) false) (reader-conditional '(:clj 1) true) '(:clj 1)]))))
+           (reader-conditional '(:clj 1) false) (reader-conditional '(:clj 1) true) '(:clj 1)])))
+
+  (testing "Vars preserve both parts of the namespace symbol"
+    (let [suffix (str (gensym "equibytes-var-test-"))
+          names [(symbol "a" suffix) (symbol "x" suffix) (symbol suffix)
+                 (symbol nil (str "a/" suffix))]]
+      (try
+        (is (all-distinct? (mapv #(intern (create-ns %) 'k) names)))
+        (finally
+          (run! remove-ns names))))))
 
 (deftest arrays-test
   (testing "all Java array types serialize canonically by content"
@@ -635,7 +651,16 @@
       (is (bytes= [#'clojure.core/inc] [#'clojure.core/inc] opts))
       ;; Unsupported IMeta values still fail cleanly on their own type (not on their metadata)
       (is (thrown-with-msg? IllegalArgumentException #"clojure\.lang\.Atom"
-            (eb/serialize (atom 1 :meta {:ns *ns*}) opts))))))
+            (eb/serialize (atom 1 :meta {:ns *ns*}) opts)))))
+
+  (testing ":include-meta? follows Clojure truthiness in both options forms"
+    (let [v (with-meta [1 2] {:m 1})]
+      (are [flag expected] (let [raw {:include-meta? flag}]
+                             (apply = (map #(vec (eb/serialize v %))
+                                           [raw (eb/options raw) {:include-meta? expected}])))
+        nil false
+        false false
+        "false" true))))
 
 (deftest custom-encoders-test
   (testing "ad-hoc :encoders map and compiled eb/options produce identical results"
@@ -675,8 +700,9 @@
       (is (thrown? IllegalArgumentException (eb/serialize (->CustomTypeB 1 2) {:encoders {CustomType (constantly 1)}})))
       (is (thrown? IllegalArgumentException (eb/serialize (atom 1) super-opts)))))
 
-  (testing "custom encoders work for Volatile, Optional, and custom Map$Entry subtypes, while IMeta records ignore them"
+  (testing "custom encoders work for Delay, Volatile, Optional, and custom Map$Entry subtypes, while records ignore them"
     (let [opts (eb/options {:encoders {Volatile deref
+                                       Delay deref
                                        Optional #(if (.isPresent ^Optional %) [:some (.get ^Optional %)] [:none])
                                        CustomEntry (fn [^CustomEntry e] [(.getKey e) (.getValue e)])
                                        IValPair (fn [^IValPair p] [(.getFirst p) (.getSecond p)])}})
@@ -686,6 +712,7 @@
                                    (seq [_] (seq m))))]
       (is (bytes= (volatile! {:a 1 :b 2}) (volatile! {:b 2 :a 1}) opts))
       (is (not (bytes= (volatile! 1) 1 opts)))
+      (is (bytes= (delay [1 2]) (delay (list 1 2)) opts))
       (is (bytes= (Optional/of 1) (Optional/of 1.0) opts))
       (is (all-distinct? [(Optional/of 1) (Optional/empty) [:some 1] [:none]] opts))
       ;; Custom Map$Entry subtype overrides default Map$Entry encoding and stays distinct from [:a 1]
@@ -716,6 +743,8 @@
       clojure.lang.APersistentSet
       clojure.lang.APersistentVector
       clojure.lang.AMapEntry
+      (class (eduction (map inc) [0]))
+      (class (bean (Date. 0)))
       (class (vector-of :int))
       (class (seq (int-array [1])))
       Date
@@ -744,7 +773,9 @@
       Serializable
       Comparable
       IFn
+      IProxy
       IRecord
+      IType
       Sequential
       Map
       Set
@@ -783,6 +814,8 @@
         "hello"
         :kw
         'sym
+        (eduction (map inc) [0 1 2])
+        (bean (Date. 0))
         String
         #'clojure.core/inc
         DayOfWeek/MONDAY
@@ -887,6 +920,9 @@
                       (Arrays/equals expected-hash (.digest md))))
         big-ascii
         big-utf8
+        (.repeat "a" 4096)
+        (.repeat "a" 4097)
+        (str (.repeat "a" 4096) "λ")
         (str (apply str (repeat 20000 "a")) "λ")
         (vec (repeat 400 (str (apply str (repeat 40 "a")) "λ")))
         (apply str (repeat 63 "a"))
@@ -927,7 +963,17 @@
 
   (testing "unsupported sink throws IllegalArgumentException"
     (is (thrown? IllegalArgumentException (eb/write-to :not-a-sink [1 2])))
-    (is (thrown-with-msg? IllegalArgumentException #"null" (eb/write-to nil [1 2])))))
+    (is (thrown-with-msg? IllegalArgumentException #"null" (eb/write-to nil [1 2]))))
+
+  (testing "Java entry points reject null arguments before serializing the value"
+    (let [unsupported (Object.)
+          opts SerializerOptions/DEFAULT]
+      (are [message call] (thrown-with-msg? NullPointerException message (call))
+        #"^options$" #(CanonicalSerializer/serialize unsupported nil)
+        #"^options$" #(CanonicalSerializer/writeTo (ByteArrayOutputStream.) unsupported nil)
+        #"^options$" #(CanonicalSerializer/updateDigest (MessageDigest/getInstance "SHA-256") unsupported nil)
+        #"^out$" #(CanonicalSerializer/writeTo nil unsupported opts)
+        #"^digest$" #(CanonicalSerializer/updateDigest nil unsupported opts)))))
 
 (deftest fallback-clojure-interfaces-and-cycles-test
   (testing "non-java.util IPersistentMap, IPersistentSet, IRecord, and non-Iterable Sequential match standard equivalents"
@@ -983,6 +1029,8 @@
       ;; Non-defrecord IRecord implementations stay distinct from plain maps
       (is (not (bytes= rec-pmap1 {:a 1 :b 2})))
       (is (not (bytes= rec-jmap {:a 1 :b 2})))
+      (is (thrown? IllegalArgumentException
+                   (eb/serialize rec-jmap {:encoders {(class rec-jmap) (constantly :x)}})))
       ;; Oversized map/set (> 4096 entries and > 64 KiB element) exercises SortFrame trimming
       (let [big-map (into {} (map (fn [i] [i i]) (range 4200)))
             big-set (into #{(apply str (repeat 70000 "x"))} (range 4200))]
@@ -1056,6 +1104,7 @@
             :map "0e0a0002610301010a000262030102ff"
             :set "0d0a0002610a000262ff"
             :uuid "11550e8400e29b41d4a716446655440000"
+            :var "2418636c6f6a7572652e636f726506696e63"
             :bytes "2703010203"}
            (update-vals
              {:nil nil
@@ -1076,6 +1125,7 @@
               :map {:b 2 :a 1}
               :set #{:b :a}
               :uuid (UUID/fromString "550e8400-e29b-41d4-a716-446655440000")
+              :var #'clojure.core/inc
               :bytes (byte-array [1 2 3])}
              (comp hex eb/serialize))))))
 

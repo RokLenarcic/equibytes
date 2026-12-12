@@ -60,10 +60,10 @@ produce identical byte representations—for example, `[1 2]` and `'(1 2)`,
   or `equibytes.core/options`.
 - **Custom encoders:** Custom `:encoders` are intended for domain types
   (`deftype`s, Java classes, user interfaces, custom `Map$Entry` subtypes, etc.).
-  Registering encoders for primitives, arrays, `IMeta` types, dates, built-in
-  scalars/value types, standard JDK/Clojure collections, or broad structural
-  interfaces (`Object`, `IFn`, `Comparable`, `Map`, `List`, `Set`, `Map$Entry`)
-  is disallowed and throws `IllegalArgumentException`.
+  Registering encoders for primitives, arrays, `IMeta` types, records, dates,
+  built-in scalars/value types, standard JDK/Clojure collections, or broad types
+  such as `Object`, `IFn`, `IType`, `IProxy`, `Comparable`, `Map`, `List`, `Set`,
+  and `Map$Entry` is disallowed and throws `IllegalArgumentException`.
 
 ## Development
 

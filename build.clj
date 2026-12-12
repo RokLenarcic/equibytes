@@ -146,8 +146,12 @@
   (javac opts)
   (let [ver (or (:version opts) (version))
         basis (b/create-basis {:project "deps.edn"})
+        jar-class-dir (str target-dir "/jar-classes")
         jar-file (format "%s/%s-%s.jar" target-dir (name lib) ver)]
-    (b/write-pom {:class-dir class-dir
+    (b/delete {:path jar-class-dir})
+    (b/copy-dir {:src-dirs [class-dir "src"]
+                 :target-dir jar-class-dir})
+    (b/write-pom {:class-dir jar-class-dir
                   :lib lib
                   :version ver
                   :basis basis
@@ -163,9 +167,7 @@
                               [:license
                                [:name "MIT License"]
                                [:url "https://opensource.org/license/mit"]]]]})
-    (b/copy-dir {:src-dirs ["src"]
-                 :target-dir class-dir})
-    (b/jar {:class-dir class-dir
+    (b/jar {:class-dir jar-class-dir
             :jar-file jar-file})
     (assoc opts :version ver :jar-file jar-file)))
 

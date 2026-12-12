@@ -48,6 +48,7 @@ import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.RandomAccess;
 import java.util.Set;
 import java.util.UUID;
@@ -238,6 +239,7 @@ public final class CanonicalSerializer {
     private CanonicalSerializer() {}
 
     private static CanonicalSerializer take(SerializerOptions options) {
+        Objects.requireNonNull(options, "options");
         CanonicalSerializer ser = PARKED.get();
         if (ser != null) {
             PARKED.set(null);
@@ -277,6 +279,7 @@ public final class CanonicalSerializer {
     }
 
     public static void writeTo(OutputStream out, Object value, SerializerOptions options) throws IOException {
+        Objects.requireNonNull(out, "out");
         CanonicalSerializer ser = take(options);
         try {
             ByteBuf root = ser.rootBuf;
@@ -291,6 +294,7 @@ public final class CanonicalSerializer {
     }
 
     public static void updateDigest(MessageDigest digest, Object value, SerializerOptions options) {
+        Objects.requireNonNull(digest, "digest");
         CanonicalSerializer ser = take(options);
         try {
             ByteBuf root = ser.rootBuf;
@@ -471,12 +475,7 @@ public final class CanonicalSerializer {
                 enterDepth();
                 byte[] header = RECORD_HEADER.get(x.getClass());
                 dest.writeBytes(header, 0, header.length);
-                Map<?, ?> m = (Map<?, ?>) x;
-                int size = m.size();
-                if (size > 0) {
-                    Iterable<?> entries = (m instanceof IPersistentMap) ? (Iterable<?>) m : m.entrySet();
-                    writeMapEntryIterable(size, entries, dest);
-                }
+                writeJavaMapEntries((Map<?, ?>) x, dest);
                 dest.writeByte(WireTags.END_MARKER);
                 nestingDepth--;
                 return;
@@ -784,7 +783,8 @@ public final class CanonicalSerializer {
         if (size == 0) {
             return;
         }
-        writeMapEntryIterable(size, map.entrySet(), dest);
+        Iterable<?> entries = (map instanceof IPersistentMap) ? (IPersistentMap) map : map.entrySet();
+        writeMapEntryIterable(size, entries, dest);
     }
 
     private void writeMapEntryIterable(int size, Iterable<?> entries, ByteBuf dest) {

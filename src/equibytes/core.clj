@@ -42,8 +42,8 @@
   across calls when using `:encoders`.
 
   `opts` may be `nil`, an existing `SerializerOptions` instance, or a map with:
-  - `:include-meta?` (boolean, default `false`): when true, non-nil metadata on
-    `IObj` values is recursively included in the canonical byte output.
+  - `:include-meta?` (default `false`): a truthy value recursively includes
+    non-nil metadata on `IObj` values. Only `nil` and `false` disable it.
   - `:max-bigdecimal-scale` (non-negative 32-bit integer, default `100000`):
     maximum allowed `|scale|` (after stripping trailing zeros) when expanding a
     non-zero `BigDecimal` into its canonical rational form. Larger scales throw
@@ -52,11 +52,11 @@
     projections checked in exact-class -> superclass -> interface order. Each
     encoded value is tagged with the matched class/interface name so custom
     types cannot collide with built-ins or each other. Custom encoders are
-    disallowed for primitives, arrays, `IMeta` types, dates, built-in scalar
-    and value types, standard JDK/Clojure collections, and broad structural
-    interfaces (such as `Object`, `IFn`, `Comparable`, `Map`, `Set`, `List`,
-    `Map$Entry`); user-defined `deftype`s, domain Java classes, user interfaces,
-    and custom `Map$Entry` or collection subclasses are supported."
+    disallowed for primitives, arrays, `IMeta` types, records, dates, built-in
+    scalar and value types, standard JDK/Clojure collections, and broad types
+    such as `Object`, `IFn`, `IType`, `IProxy`, `Comparable`, `Map`, `Set`,
+    `List`, and `Map$Entry`. User-defined `deftype`s, domain Java classes,
+    user interfaces, and custom `Map$Entry` or collection subclasses are supported."
   ^SerializerOptions [opts]
   (cond
     (nil? opts) SerializerOptions/DEFAULT

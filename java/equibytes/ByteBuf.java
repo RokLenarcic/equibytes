@@ -364,13 +364,14 @@ final class ByteBuf {
             s.getBytes(0, charLen, data, payloadPos);
             return s.equals(new String(data, 0, payloadPos, charLen));
         }
-        for (int i = 0; i < charLen; i += STRING_CHUNK_CHARS) {
-            int end = Math.min(charLen, i + STRING_CHUNK_CHARS);
-            int chunk = end - i;
+        for (int i = 0; i < charLen; ) {
+            int chunk = Math.min(STRING_CHUNK_CHARS, charLen - i);
+            int end = i + chunk;
             s.getBytes(i, end, data, payloadPos + i);
             if (!s.regionMatches(i, new String(data, 0, payloadPos + i, chunk), 0, chunk)) {
                 return false;
             }
+            i = end;
         }
         return true;
     }
@@ -379,12 +380,13 @@ final class ByteBuf {
     private void writeLongStreamingString(String s, int charLen, long headerBias) {
         if (isLatin1Chunked(s, charLen)) {
             writeVarLong(((long) charLen << 1) + headerBias);
-            for (int i = 0; i < charLen; i += STRING_CHUNK_CHARS) {
-                int end = Math.min(charLen, i + STRING_CHUNK_CHARS);
-                int chunk = end - i;
+            for (int i = 0; i < charLen; ) {
+                int chunk = Math.min(STRING_CHUNK_CHARS, charLen - i);
+                int end = i + chunk;
                 ensureCapacity(chunk);
                 s.getBytes(i, end, data, pos);
                 pos += chunk;
+                i = end;
             }
         } else {
             writeVarLong((((long) charLen << 1) | 1L) + headerBias);
@@ -398,13 +400,14 @@ final class ByteBuf {
             stringCheckScratch = new byte[STRING_CHUNK_CHARS];
         }
         byte[] scratch = stringCheckScratch;
-        for (int i = 0; i < charLen; i += STRING_CHUNK_CHARS) {
-            int end = Math.min(charLen, i + STRING_CHUNK_CHARS);
-            int chunk = end - i;
+        for (int i = 0; i < charLen; ) {
+            int chunk = Math.min(STRING_CHUNK_CHARS, charLen - i);
+            int end = i + chunk;
             s.getBytes(i, end, scratch, 0);
             if (!s.regionMatches(i, new String(scratch, 0, 0, chunk), 0, chunk)) {
                 return false;
             }
+            i = end;
         }
         return true;
     }
@@ -417,9 +420,9 @@ final class ByteBuf {
             stringCharScratch = new char[STRING_CHUNK_CHARS];
         }
         char[] cbuf = stringCharScratch;
-        for (int i = 0; i < charLen; i += STRING_CHUNK_CHARS) {
-            int end = Math.min(charLen, i + STRING_CHUNK_CHARS);
-            int chunk = end - i;
+        for (int i = 0; i < charLen; ) {
+            int chunk = Math.min(STRING_CHUNK_CHARS, charLen - i);
+            int end = i + chunk;
             s.getChars(i, end, cbuf, 0);
             ensureCapacity(chunk << 1);
             byte[] d = data;
@@ -429,6 +432,7 @@ final class ByteBuf {
                 p += 2;
             }
             pos = p;
+            i = end;
         }
     }
 

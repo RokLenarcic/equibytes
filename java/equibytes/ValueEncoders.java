@@ -1,5 +1,6 @@
 package equibytes;
 
+import clojure.lang.Symbol;
 import clojure.lang.Var;
 
 import java.net.URI;
@@ -203,8 +204,16 @@ final class ValueEncoders {
         if (v.ns == null || v.sym == null) {
             throw new IllegalArgumentException("Cannot canonically serialize non-interned Var");
         }
-        buf.writeByte(WireTags.TAG_VAR);
-        buf.writeString(v.ns.getName().getName());
+        Symbol nsName = v.ns.getName();
+        String qualifier = nsName.getNamespace();
+        if (qualifier == null) {
+            buf.writeByte(WireTags.TAG_VAR);
+        } else {
+            // Keep the existing wire format for Vars in unqualified namespaces.
+            buf.writeByte(WireTags.TAG_VAR_QUALIFIED_NS);
+            buf.writeString(qualifier);
+        }
+        buf.writeString(nsName.getName());
         buf.writeString(v.sym.getName());
     }
 
@@ -317,7 +326,7 @@ final class ValueEncoders {
         buf.writeVarInt(arr.length);
         buf.reserveIfInMemory(arr.length);
         for (int i = 0, len = arr.length; i < len; ) {
-            int end = Math.min(len, i + BOOLEAN_CHUNK);
+            int end = i + Math.min(BOOLEAN_CHUNK, len - i);
             buf.ensureCapacity(end - i);
             byte[] d = buf.data;
             int p = buf.pos;
@@ -333,7 +342,7 @@ final class ValueEncoders {
         buf.writeVarInt(arr.length);
         buf.reserveIfInMemory((long) arr.length << 1);
         for (int i = 0, len = arr.length; i < len; ) {
-            int end = Math.min(len, i + SHORT_CHUNK);
+            int end = i + Math.min(SHORT_CHUNK, len - i);
             buf.ensureCapacity((end - i) << 1);
             byte[] d = buf.data;
             int p = buf.pos;
@@ -350,7 +359,7 @@ final class ValueEncoders {
         buf.writeVarInt(arr.length);
         buf.reserveIfInMemory((long) arr.length << 1);
         for (int i = 0, len = arr.length; i < len; ) {
-            int end = Math.min(len, i + SHORT_CHUNK);
+            int end = i + Math.min(SHORT_CHUNK, len - i);
             buf.ensureCapacity((end - i) << 1);
             byte[] d = buf.data;
             int p = buf.pos;
@@ -367,7 +376,7 @@ final class ValueEncoders {
         buf.writeVarInt(arr.length);
         buf.reserveIfInMemory((long) arr.length << 2);
         for (int i = 0, len = arr.length; i < len; ) {
-            int end = Math.min(len, i + INT_CHUNK);
+            int end = i + Math.min(INT_CHUNK, len - i);
             buf.ensureCapacity((end - i) << 2);
             byte[] d = buf.data;
             int p = buf.pos;
@@ -384,7 +393,7 @@ final class ValueEncoders {
         buf.writeVarInt(arr.length);
         buf.reserveIfInMemory((long) arr.length << 3);
         for (int i = 0, len = arr.length; i < len; ) {
-            int end = Math.min(len, i + LONG_CHUNK);
+            int end = i + Math.min(LONG_CHUNK, len - i);
             buf.ensureCapacity((end - i) << 3);
             byte[] d = buf.data;
             int p = buf.pos;
@@ -401,7 +410,7 @@ final class ValueEncoders {
         buf.writeVarInt(arr.length);
         buf.reserveIfInMemory((long) arr.length << 2);
         for (int i = 0, len = arr.length; i < len; ) {
-            int end = Math.min(len, i + INT_CHUNK);
+            int end = i + Math.min(INT_CHUNK, len - i);
             buf.ensureCapacity((end - i) << 2);
             byte[] d = buf.data;
             int p = buf.pos;
@@ -420,7 +429,7 @@ final class ValueEncoders {
         buf.writeVarInt(arr.length);
         buf.reserveIfInMemory((long) arr.length << 3);
         for (int i = 0, len = arr.length; i < len; ) {
-            int end = Math.min(len, i + LONG_CHUNK);
+            int end = i + Math.min(LONG_CHUNK, len - i);
             buf.ensureCapacity((end - i) << 3);
             byte[] d = buf.data;
             int p = buf.pos;
