@@ -75,15 +75,27 @@ import java.util.regex.Pattern;
 /**
  * Immutable serialization configuration.
  *
- * Pre-compiled instances created via {@link #compile(boolean, Map, int)} back custom
+ * Pre-compiled instances created via {@link #compile(boolean, Map, int, int)} back custom
  * encoder inheritance lookup with a lock-free {@link ClassValue} cache.
  */
 public final class SerializerOptions {
     public static final int DEFAULT_MAX_BIGDECIMAL_SCALE = 100_000;
-    public static final SerializerOptions DEFAULT =
-            new SerializerOptions(false, null, DEFAULT_MAX_BIGDECIMAL_SCALE, false);
-    public static final SerializerOptions DEFAULT_WITH_META =
-            new SerializerOptions(true, null, DEFAULT_MAX_BIGDECIMAL_SCALE, false);
+    public static final int NUMBER_POLICY_VALUE = 0;
+    public static final int NUMBER_POLICY_CLOJURE = 1;
+    public static final int NUMBER_POLICY_STRICT = 2;
+    private static final int NUMBER_POLICY_COUNT = 3;
+
+    private static final SerializerOptions[] DEFAULT_CACHE = new SerializerOptions[NUMBER_POLICY_COUNT * 2];
+
+    static {
+        for (int p = 0; p < NUMBER_POLICY_COUNT; p++) {
+            DEFAULT_CACHE[p << 1] = new SerializerOptions(false, null, DEFAULT_MAX_BIGDECIMAL_SCALE, p, false);
+            DEFAULT_CACHE[(p << 1) | 1] = new SerializerOptions(true, null, DEFAULT_MAX_BIGDECIMAL_SCALE, p, false);
+        }
+    }
+
+    public static final SerializerOptions DEFAULT = DEFAULT_CACHE[NUMBER_POLICY_VALUE << 1];
+    public static final SerializerOptions DEFAULT_WITH_META = DEFAULT_CACHE[(NUMBER_POLICY_VALUE << 1) | 1];
 
     private static final ResolvedHandler[] BUILTIN_HANDLERS_NO_META =
             new ResolvedHandler[CanonicalSerializer.KIND_COUNT];
@@ -186,6 +198,7 @@ public final class SerializerOptions {
     final boolean includeMeta;
     final Map<Class<?>, IFn> encoders;
     final int maxBigDecimalScale;
+    final int numberPolicy;
     final ClassValue<ResolvedHandler> classCache;
 
     static final class ResolvedHandler {
@@ -218,10 +231,15 @@ public final class SerializerOptions {
     }
 
     private SerializerOptions(
-            boolean includeMeta, Map<Class<?>, IFn> encoders, int maxBigDecimalScale, boolean persistentCache) {
+            boolean includeMeta,
+            Map<Class<?>, IFn> encoders,
+            int maxBigDecimalScale,
+            int numberPolicy,
+            boolean persistentCache) {
         this.includeMeta = includeMeta;
         this.encoders = encoders;
         this.maxBigDecimalScale = maxBigDecimalScale;
+        this.numberPolicy = numberPolicy;
         this.classCache = (encoders != null && persistentCache) ? new CustomClassValue(encoders) : null;
     }
 
@@ -230,12 +248,22 @@ public final class SerializerOptions {
      * for custom encoder dispatch.
      */
     public static SerializerOptions compile(boolean includeMeta, Map<?, ?> rawEncoders, int maxBigDecimalScale) {
+        return compile(includeMeta, rawEncoders, maxBigDecimalScale, NUMBER_POLICY_VALUE);
+    }
+
+    /**
+     * Compiles a reusable options instance with a persistent {@link ClassValue} cache
+     * for custom encoder dispatch.
+     */
+    public static SerializerOptions compile(
+            boolean includeMeta, Map<?, ?> rawEncoders, int maxBigDecimalScale, int numberPolicy) {
         validateMaxBigDecimalScale(maxBigDecimalScale);
+        validateNumberPolicy(numberPolicy);
         Map<Class<?>, IFn> validated = validateEncoders(rawEncoders);
         if (validated == null && maxBigDecimalScale == DEFAULT_MAX_BIGDECIMAL_SCALE) {
-            return includeMeta ? DEFAULT_WITH_META : DEFAULT;
+            return DEFAULT_CACHE[(numberPolicy << 1) | (includeMeta ? 1 : 0)];
         }
-        return new SerializerOptions(includeMeta, validated, maxBigDecimalScale, true);
+        return new SerializerOptions(includeMeta, validated, maxBigDecimalScale, numberPolicy, true);
     }
 
     /**
@@ -243,18 +271,35 @@ public final class SerializerOptions {
      * a {@link ClassValue}.
      */
     public static SerializerOptions ephemeral(boolean includeMeta, Map<?, ?> rawEncoders, int maxBigDecimalScale) {
+        return ephemeral(includeMeta, rawEncoders, maxBigDecimalScale, NUMBER_POLICY_VALUE);
+    }
+
+    /**
+     * Builds an ephemeral options instance for a single ad-hoc call without creating
+     * a {@link ClassValue}.
+     */
+    public static SerializerOptions ephemeral(
+            boolean includeMeta, Map<?, ?> rawEncoders, int maxBigDecimalScale, int numberPolicy) {
         validateMaxBigDecimalScale(maxBigDecimalScale);
+        validateNumberPolicy(numberPolicy);
         Map<Class<?>, IFn> validated = validateEncoders(rawEncoders);
         if (validated == null && maxBigDecimalScale == DEFAULT_MAX_BIGDECIMAL_SCALE) {
-            return includeMeta ? DEFAULT_WITH_META : DEFAULT;
+            return DEFAULT_CACHE[(numberPolicy << 1) | (includeMeta ? 1 : 0)];
         }
-        return new SerializerOptions(includeMeta, validated, maxBigDecimalScale, false);
+        return new SerializerOptions(includeMeta, validated, maxBigDecimalScale, numberPolicy, false);
     }
 
     private static void validateMaxBigDecimalScale(int maxBigDecimalScale) {
         if (maxBigDecimalScale < 0) {
             throw new IllegalArgumentException(
                     "maxBigDecimalScale must be non-negative, got: " + maxBigDecimalScale);
+        }
+    }
+
+    private static void validateNumberPolicy(int numberPolicy) {
+        if (numberPolicy < NUMBER_POLICY_VALUE || numberPolicy > NUMBER_POLICY_STRICT) {
+            throw new IllegalArgumentException(
+                    "Unknown numberPolicy (expected 0=VALUE, 1=CLOJURE, or 2=STRICT), got: " + numberPolicy);
         }
     }
 

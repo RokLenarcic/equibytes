@@ -64,6 +64,12 @@ dependencies beyond Clojure itself.
 ;; Include metadata (ignored by default, matching Clojure's =):
 (eb/serialize (with-meta [1 2] {:tag :v}) {:include-meta? true})
 
+;; Pick a numeric equivalence policy (:value [default], :clojure, or :strict):
+;; :value   — transitive == across all numeric types (1 = (int 1) = 1.0 = 1M)
+;; :clojure — Clojure = categories (1 = (int 1) = 1N, but 1 ≠ 1.0 ≠ 1M ≠ 1/2)
+;; :strict  — concrete JVM numeric types & BigDecimal scale ((int 1) ≠ 1, 1.0M ≠ 1.00M)
+(eb/serialize {:a 1.0} {:numbers :clojure})
+
 ;; Custom encoders (pre-compiled with ClassValue cache for repeated use):
 (deftype Point [x y])
 (def opts
@@ -76,8 +82,9 @@ dependencies beyond Clojure itself.
 
 - `nil`, booleans, characters, strings, keywords, symbols
 - All Clojure & Java numeric types (`Byte`, `Short`, `Integer`, `Long`, `BigInt`,
-  `BigInteger`, `Float`, `Double`, `Ratio`, `BigDecimal`) with transitive `==`
-  semantics via reduced rationals
+  `BigInteger`, `Float`, `Double`, `Ratio`, `BigDecimal`) with configurable
+  `:numbers` policy: `:value` (default, transitive `==` via reduced rationals),
+  `:clojure` (Clojure `=` categories), or `:strict` (concrete JVM numeric types)
 - Sequential collections (`vector`, `list`, `seq`, `MapEntry`, `java.util.Map$Entry`, `PersistentQueue`, `java.util.List`)
 - Unordered collections (`map`, `set`, `sorted-map`, `sorted-set`, `java.util.Map`,
   `java.util.SortedMap`, `java.util.Set`, `java.util.SortedSet`)
@@ -114,11 +121,13 @@ dependencies beyond Clojure itself.
   canonicalized via a built-in Schubfach (shortest round-trip decimal) encoder
   matching JDK 19+ (`Double.toString` / JDK-4511638) before reduction to a
   rational $p/q$, so canonical bytes are identical across JDK 11+ JVMs.
-- **`BigDecimal` scale limit:** Non-zero `BigDecimal` values are expanded to
-  reduced rationals; by default, stripped scales with `|scale| > 100000` throw
-  `IllegalArgumentException` to prevent huge `BigInteger` allocations from
-  compact exponential literals. Override with `:max-bigdecimal-scale` in `opts`
-  or `equibytes.core/options`.
+- **`BigDecimal` scale limit:** Under the default `:numbers :value` policy,
+  non-zero `BigDecimal` values are expanded to reduced rationals; by default,
+  stripped scales with `|scale| > 100000` throw `IllegalArgumentException` to
+  prevent huge `BigInteger` allocations from compact exponential literals.
+  Override with `:max-bigdecimal-scale` in `opts` or `equibytes.core/options`
+  (accepted without effect under `:clojure` and `:strict`, where `BigDecimal` is
+  not expanded to a rational).
 - **Recursive traversal & cycles:** Like Clojure's `=`, `hash`, and `pr-str`,
   serialization recurses on the JVM call stack without an artificial nesting
   limit; cyclic mutable Java structures or infinitely recursive custom encoders

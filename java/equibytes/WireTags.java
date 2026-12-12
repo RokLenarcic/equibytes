@@ -51,6 +51,15 @@ final class WireTags {
     static final int TAG_OBJECT_ARRAY = 0x2F;
     static final int TAG_CUSTOM = 0x30;
     static final int TAG_VAR_QUALIFIED_NS = 0x31;
+    static final int TAG_DOUBLE = 0x32;
+    static final int TAG_BIGDECIMAL = 0x33;
+    static final int TAG_BYTE = 0x34;
+    static final int TAG_SHORT = 0x35;
+    static final int TAG_INT32 = 0x36;
+    static final int TAG_INT64 = 0x37;
+    static final int TAG_BIGINT = 0x38;
+    static final int TAG_BIGINTEGER = 0x39;
+    static final int TAG_FLOAT32 = 0x3A;
     static final int END_MARKER = 0xFF;
 
     private WireTags() {}

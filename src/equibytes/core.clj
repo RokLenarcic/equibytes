@@ -26,12 +26,25 @@
                    (str ":max-bigdecimal-scale must be a non-negative 32-bit integer, got: "
                         (pr-str v))))))
 
+(defn- parse-numbers
+  ^long [v]
+  (case v
+    (nil :value) SerializerOptions/NUMBER_POLICY_VALUE
+    :clojure SerializerOptions/NUMBER_POLICY_CLOJURE
+    :strict SerializerOptions/NUMBER_POLICY_STRICT
+    (throw (IllegalArgumentException.
+             (str ":numbers must be :value, :clojure, or :strict, got: "
+                  (pr-str v))))))
+
 (defn- validate-options-map
   ^Map [opts]
   (doseq [k (keys opts)]
-    (when-not (or (= k :include-meta?) (= k :encoders) (= k :max-bigdecimal-scale))
+    (when-not (or (= k :include-meta?)
+                  (= k :encoders)
+                  (= k :max-bigdecimal-scale)
+                  (= k :numbers))
       (throw (IllegalArgumentException.
-               (str "Unknown option key (expected :include-meta?, :encoders, or :max-bigdecimal-scale): "
+               (str "Unknown option key (expected :include-meta?, :encoders, :max-bigdecimal-scale, or :numbers): "
                     (pr-str k))))))
   (normalize-encoders (:encoders opts)))
 
@@ -41,14 +54,17 @@
     (nil? opts) SerializerOptions/DEFAULT
     (instance? SerializerOptions opts) opts
     (map? opts) (let [encoders (validate-options-map opts)
-                      max-scale (parse-max-bigdecimal-scale (:max-bigdecimal-scale opts))]
+                      max-scale (parse-max-bigdecimal-scale (:max-bigdecimal-scale opts))
+                      number-policy (parse-numbers (:numbers opts))]
                   (if persistent?
                     (SerializerOptions/compile (boolean (:include-meta? opts))
                                                encoders
-                                               (int max-scale))
+                                               (int max-scale)
+                                               (int number-policy))
                     (SerializerOptions/ephemeral (boolean (:include-meta? opts))
                                                  encoders
-                                                 (int max-scale))))
+                                                 (int max-scale)
+                                                 (int number-policy))))
     :else (throw (IllegalArgumentException.
                    (str "Unsupported options (expected map, nil, or equibytes.core/options): "
                         (.getName (class opts)))))))
@@ -62,10 +78,28 @@
   `opts` may be `nil`, an existing `SerializerOptions` instance, or a map with:
   - `:include-meta?` (default `false`): a truthy value recursively includes
     non-nil metadata on `IObj` values. Only `nil` and `false` disable it.
+  - `:numbers` (default `:value`): numeric equivalence policy:
+    - `:value`: transitive numeric `==` across all finite numeric types via
+      reduced rationals (`1`, `(int 1)`, `1N`, `1.0`, `(float 1.0)`, `1M`,
+      `1.00M` all match; `0.1`, `0.1M`, `1/10` all match; `-0.0`, `0.0`, `0`
+      all match).
+    - `:clojure`: Clojure `=` numeric categories (`INTEGER`: `Byte`/`Short`/
+      `Integer`/`Long`/`BigInt`/`BigInteger`; `FLOATING`: `Float`/`Double`
+      widened to IEEE-754 double with `-0.0` = `0.0` and canonical `NaN`;
+      `DECIMAL`: value-normalized `BigDecimal` where `1.0M` = `1.00M` = `1M`;
+      `RATIO`: reduced `Ratio` kept distinct from integers). `1` and `1.0`
+      stay distinct, while `(int 1)`, `1`, and `1N` match.
+    - `:strict`: concrete JVM numeric type separation matching Java `.equals`
+      (`Byte`, `Short`, `Integer`, `Long`, `BigInt`, `BigInteger`, `Float`,
+      `Double`, scale-preserving `BigDecimal`, and unreduced `Ratio` each stay
+      distinct; `-0.0` ≠ `0.0` while `NaN` bit patterns canonicalize per type).
+    Primitive arrays (`int[]`, `long[]`, `float[]`, `double[]`, etc.) are
+    unaffected by `:numbers`.
   - `:max-bigdecimal-scale` (non-negative 32-bit integer, default `100000`):
     maximum allowed `|scale|` (after stripping trailing zeros) when expanding a
-    non-zero `BigDecimal` into its canonical rational form. Larger scales throw
-    `IllegalArgumentException` rather than allocating huge `BigInteger`s.
+    non-zero `BigDecimal` into its canonical rational form under `:numbers :value`.
+    Larger scales throw `IllegalArgumentException` rather than allocating huge
+    `BigInteger`s. Accepted without effect under `:clojure` and `:strict`.
   - `:encoders` (map of `Class` -> `(fn [x] canonical-value)`): custom value
     projections checked in exact-class -> superclass -> most-specific interface
     (ties broken by BFS order) order. Each encoded value is tagged with the

@@ -62,58 +62,59 @@ public final class CanonicalSerializer {
 
     static final int KIND_UNSUPPORTED = 0;
     static final int KIND_CUSTOM = 1;
-    static final int KIND_LONG_NUM = 2;
-    static final int KIND_FLOAT = 3;
-    static final int KIND_SYMBOL = 4;
-    static final int KIND_CHAR = 5;
-    static final int KIND_BIGINT = 6;
-    static final int KIND_BIGINTEGER = 7;
-    static final int KIND_BIGDECIMAL = 8;
-    static final int KIND_RATIO = 9;
-    static final int KIND_RECORD_MAP = 10;
-    static final int KIND_RECORD_IPERSISTENT = 11;
-    static final int KIND_IKV_MAP = 12;
-    static final int KIND_JAVA_MAP = 13;
-    static final int KIND_IPERSISTENT_MAP = 14;
-    static final int KIND_JAVA_SET = 15;
-    static final int KIND_IPERSISTENT_SET = 16;
-    static final int KIND_RANDOM_ACCESS_LIST = 17;
-    static final int KIND_ITERABLE_SEQ = 18;
-    static final int KIND_RT_SEQ = 19;
-    static final int KIND_MAP_ENTRY = 20;
-    static final int KIND_UUID = 21;
-    static final int KIND_UTIL_DATE = 22;
-    static final int KIND_SQL_TIMESTAMP = 23;
-    static final int KIND_INSTANT = 24;
-    static final int KIND_LOCAL_DATE = 25;
-    static final int KIND_LOCAL_TIME = 26;
-    static final int KIND_LOCAL_DATE_TIME = 27;
-    static final int KIND_OFFSET_DATE_TIME = 28;
-    static final int KIND_OFFSET_TIME = 29;
-    static final int KIND_ZONED_DATE_TIME = 30;
-    static final int KIND_ZONE_ID = 31;
-    static final int KIND_DURATION = 32;
-    static final int KIND_PERIOD = 33;
-    static final int KIND_YEAR = 34;
-    static final int KIND_YEAR_MONTH = 35;
-    static final int KIND_MONTH_DAY = 36;
-    static final int KIND_ENUM = 37;
-    static final int KIND_PATTERN = 38;
-    static final int KIND_URI = 39;
-    static final int KIND_CLASS = 40;
-    static final int KIND_VAR = 41;
-    static final int KIND_TAGGED_LITERAL = 42;
-    static final int KIND_READER_CONDITIONAL = 43;
-    static final int KIND_BYTE_ARRAY = 44;
-    static final int KIND_BOOLEAN_ARRAY = 45;
-    static final int KIND_SHORT_ARRAY = 46;
-    static final int KIND_CHAR_ARRAY = 47;
-    static final int KIND_INT_ARRAY = 48;
-    static final int KIND_LONG_ARRAY = 49;
-    static final int KIND_FLOAT_ARRAY = 50;
-    static final int KIND_DOUBLE_ARRAY = 51;
-    static final int KIND_OBJECT_ARRAY = 52;
-    static final int KIND_COUNT = 53;
+    static final int KIND_SHORT = 2;
+    static final int KIND_BYTE = 3;
+    static final int KIND_FLOAT = 4;
+    static final int KIND_SYMBOL = 5;
+    static final int KIND_CHAR = 6;
+    static final int KIND_BIGINT = 7;
+    static final int KIND_BIGINTEGER = 8;
+    static final int KIND_BIGDECIMAL = 9;
+    static final int KIND_RATIO = 10;
+    static final int KIND_RECORD_MAP = 11;
+    static final int KIND_RECORD_IPERSISTENT = 12;
+    static final int KIND_IKV_MAP = 13;
+    static final int KIND_JAVA_MAP = 14;
+    static final int KIND_IPERSISTENT_MAP = 15;
+    static final int KIND_JAVA_SET = 16;
+    static final int KIND_IPERSISTENT_SET = 17;
+    static final int KIND_RANDOM_ACCESS_LIST = 18;
+    static final int KIND_ITERABLE_SEQ = 19;
+    static final int KIND_RT_SEQ = 20;
+    static final int KIND_MAP_ENTRY = 21;
+    static final int KIND_UUID = 22;
+    static final int KIND_UTIL_DATE = 23;
+    static final int KIND_SQL_TIMESTAMP = 24;
+    static final int KIND_INSTANT = 25;
+    static final int KIND_LOCAL_DATE = 26;
+    static final int KIND_LOCAL_TIME = 27;
+    static final int KIND_LOCAL_DATE_TIME = 28;
+    static final int KIND_OFFSET_DATE_TIME = 29;
+    static final int KIND_OFFSET_TIME = 30;
+    static final int KIND_ZONED_DATE_TIME = 31;
+    static final int KIND_ZONE_ID = 32;
+    static final int KIND_DURATION = 33;
+    static final int KIND_PERIOD = 34;
+    static final int KIND_YEAR = 35;
+    static final int KIND_YEAR_MONTH = 36;
+    static final int KIND_MONTH_DAY = 37;
+    static final int KIND_ENUM = 38;
+    static final int KIND_PATTERN = 39;
+    static final int KIND_URI = 40;
+    static final int KIND_CLASS = 41;
+    static final int KIND_VAR = 42;
+    static final int KIND_TAGGED_LITERAL = 43;
+    static final int KIND_READER_CONDITIONAL = 44;
+    static final int KIND_BYTE_ARRAY = 45;
+    static final int KIND_BOOLEAN_ARRAY = 46;
+    static final int KIND_SHORT_ARRAY = 47;
+    static final int KIND_CHAR_ARRAY = 48;
+    static final int KIND_INT_ARRAY = 49;
+    static final int KIND_LONG_ARRAY = 50;
+    static final int KIND_FLOAT_ARRAY = 51;
+    static final int KIND_DOUBLE_ARRAY = 52;
+    static final int KIND_OBJECT_ARRAY = 53;
+    static final int KIND_COUNT = 54;
 
     private static final int MAX_RETAINED_ROOT = 65_536;
     private static final int MAX_RETAINED_SCRATCH = 65_536;
@@ -162,7 +163,8 @@ public final class CanonicalSerializer {
 
         // String, Keyword, Long, Double, Boolean, and Integer are final and handled
         // directly in writeValue's exact-class fast path before reaching BUILTIN_KIND.
-        if (cls == Short.class || cls == Byte.class) return KIND_LONG_NUM;
+        if (cls == Short.class) return KIND_SHORT;
+        if (cls == Byte.class) return KIND_BYTE;
         if (cls == Float.class) return KIND_FLOAT;
         if (cls == Symbol.class) return KIND_SYMBOL;
         if (cls == Character.class) return KIND_CHAR;
@@ -232,6 +234,7 @@ public final class CanonicalSerializer {
     private final ByteBuf rootBuf = new ByteBuf(512);
     private SerializerOptions options;
     private boolean includeMeta;
+    private int numberPolicy;
     private SortFrame[] sortFrames;
     private int depth = 0;
     private IdentityHashMap<Class<?>, SerializerOptions.ResolvedHandler> ephemeralCache;
@@ -249,12 +252,14 @@ public final class CanonicalSerializer {
         }
         ser.options = options;
         ser.includeMeta = options.includeMeta;
+        ser.numberPolicy = options.numberPolicy;
         return ser;
     }
 
     private static void release(CanonicalSerializer ser) {
         ser.options = null;
         ser.includeMeta = false;
+        ser.numberPolicy = SerializerOptions.NUMBER_POLICY_VALUE;
         ser.ephemeralCache = null;
         if (ser.sortFrames != null) {
             int active = Math.min(ser.depth, ser.sortFrames.length);
@@ -383,20 +388,24 @@ public final class CanonicalSerializer {
             dest.writeString(kw.getName());
             return;
         }
-        if (cls == Long.class) {
-            NumberEncoder.writeInteger(dest, (Long) x);
-            return;
-        }
-        if (cls == Double.class) {
-            NumberEncoder.writeDouble(dest, (Double) x);
-            return;
-        }
         if (cls == Boolean.class) {
             dest.writeByte(((Boolean) x) ? WireTags.TAG_TRUE : WireTags.TAG_FALSE);
             return;
         }
-        if (cls == Integer.class) {
-            NumberEncoder.writeInteger(dest, ((Integer) x).longValue());
+        if (numberPolicy == SerializerOptions.NUMBER_POLICY_VALUE) {
+            if (cls == Long.class) {
+                NumberEncoder.writeInteger(dest, (Long) x);
+                return;
+            }
+            if (cls == Double.class) {
+                NumberEncoder.writeDouble(dest, (Double) x);
+                return;
+            }
+            if (cls == Integer.class) {
+                NumberEncoder.writeInteger(dest, ((Integer) x).longValue());
+                return;
+            }
+        } else if (writeFastNumberWithPolicy(cls, x, dest)) {
             return;
         }
 
@@ -405,6 +414,34 @@ public final class CanonicalSerializer {
             return;
         }
         writeValueWithOptions(cls, x, dest);
+    }
+
+    private boolean writeFastNumberWithPolicy(Class<?> cls, Object x, ByteBuf dest) {
+        if (cls == Long.class) {
+            if (numberPolicy == SerializerOptions.NUMBER_POLICY_CLOJURE) {
+                NumberEncoder.writeInteger(dest, (Long) x);
+            } else {
+                NumberEncoder.writeStrictLong(dest, (Long) x);
+            }
+            return true;
+        }
+        if (cls == Double.class) {
+            if (numberPolicy == SerializerOptions.NUMBER_POLICY_CLOJURE) {
+                NumberEncoder.writeClojureDouble(dest, (Double) x);
+            } else {
+                NumberEncoder.writeStrictDouble(dest, (Double) x);
+            }
+            return true;
+        }
+        if (cls == Integer.class) {
+            if (numberPolicy == SerializerOptions.NUMBER_POLICY_CLOJURE) {
+                NumberEncoder.writeInteger(dest, ((Integer) x).longValue());
+            } else {
+                NumberEncoder.writeStrictInt(dest, (Integer) x);
+            }
+            return true;
+        }
+        return false;
     }
 
     private void writeValueWithOptions(Class<?> cls, Object x, ByteBuf dest) {
@@ -445,12 +482,6 @@ public final class CanonicalSerializer {
 
     private void dispatchBuiltin(int kind, Object x, ByteBuf dest) {
         switch (kind) {
-            case KIND_LONG_NUM:
-                NumberEncoder.writeInteger(dest, ((Number) x).longValue());
-                return;
-            case KIND_FLOAT:
-                NumberEncoder.writeDouble(dest, ((Float) x).doubleValue());
-                return;
             case KIND_SYMBOL: {
                 Symbol sym = (Symbol) x;
                 dest.writeByte(WireTags.TAG_SYMBOL);
@@ -461,18 +492,6 @@ public final class CanonicalSerializer {
             case KIND_CHAR:
                 dest.writeByte(WireTags.TAG_CHAR);
                 dest.writeShortBE((Character) x);
-                return;
-            case KIND_BIGINT:
-                NumberEncoder.writeBigInt(dest, (BigInt) x);
-                return;
-            case KIND_BIGINTEGER:
-                NumberEncoder.writeBigInteger(dest, (BigInteger) x);
-                return;
-            case KIND_BIGDECIMAL:
-                NumberEncoder.writeBigDecimal(dest, (BigDecimal) x, options.maxBigDecimalScale);
-                return;
-            case KIND_RATIO:
-                NumberEncoder.writeRatio(dest, (Ratio) x);
                 return;
             case KIND_RECORD_MAP: {
                 byte[] header = RECORD_HEADER.get(x.getClass());
@@ -589,6 +608,61 @@ public final class CanonicalSerializer {
 
     private void dispatchLeafBuiltin(int kind, Object x, ByteBuf dest) {
         switch (kind) {
+            case KIND_SHORT:
+                if (numberPolicy != SerializerOptions.NUMBER_POLICY_STRICT) {
+                    NumberEncoder.writeInteger(dest, ((Short) x).longValue());
+                } else {
+                    NumberEncoder.writeStrictShort(dest, (Short) x);
+                }
+                return;
+            case KIND_BYTE:
+                if (numberPolicy != SerializerOptions.NUMBER_POLICY_STRICT) {
+                    NumberEncoder.writeInteger(dest, ((Byte) x).longValue());
+                } else {
+                    NumberEncoder.writeStrictByte(dest, (Byte) x);
+                }
+                return;
+            case KIND_FLOAT:
+                if (numberPolicy == SerializerOptions.NUMBER_POLICY_VALUE) {
+                    NumberEncoder.writeDouble(dest, ((Float) x).doubleValue());
+                } else if (numberPolicy == SerializerOptions.NUMBER_POLICY_CLOJURE) {
+                    NumberEncoder.writeClojureDouble(dest, ((Float) x).doubleValue());
+                } else {
+                    NumberEncoder.writeStrictFloat(dest, (Float) x);
+                }
+                return;
+            case KIND_BIGINT:
+                if (numberPolicy != SerializerOptions.NUMBER_POLICY_STRICT) {
+                    NumberEncoder.writeBigInt(dest, (BigInt) x);
+                } else {
+                    NumberEncoder.writeStrictBigInt(dest, (BigInt) x);
+                }
+                return;
+            case KIND_BIGINTEGER:
+                if (numberPolicy != SerializerOptions.NUMBER_POLICY_STRICT) {
+                    NumberEncoder.writeBigInteger(dest, (BigInteger) x);
+                } else {
+                    NumberEncoder.writeStrictBigInteger(dest, (BigInteger) x);
+                }
+                return;
+            case KIND_BIGDECIMAL:
+                if (numberPolicy == SerializerOptions.NUMBER_POLICY_VALUE) {
+                    NumberEncoder.writeBigDecimal(dest, (BigDecimal) x, options.maxBigDecimalScale);
+                } else if (numberPolicy == SerializerOptions.NUMBER_POLICY_CLOJURE) {
+                    NumberEncoder.writeClojureBigDecimal(dest, (BigDecimal) x);
+                } else {
+                    NumberEncoder.writeStrictBigDecimal(dest, (BigDecimal) x);
+                }
+                return;
+            case KIND_RATIO:
+                if (numberPolicy == SerializerOptions.NUMBER_POLICY_VALUE) {
+                    NumberEncoder.writeRatio(dest, (Ratio) x);
+                } else if (numberPolicy == SerializerOptions.NUMBER_POLICY_CLOJURE) {
+                    NumberEncoder.writeClojureRatio(dest, (Ratio) x);
+                } else {
+                    NumberEncoder.writeStrictRatio(dest, (Ratio) x);
+                }
+                return;
             case KIND_UUID:
                 ValueEncoders.writeUUID(dest, (UUID) x);
                 return;

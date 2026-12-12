@@ -8,6 +8,7 @@ import java.math.BigInteger;
 
 final class NumberEncoder {
     private static final BigInteger FIVE = BigInteger.valueOf(5);
+    private static final BigInteger TEN_POW_18 = BigInteger.valueOf(1_000_000_000_000_000_000L);
     /** Max |scale| where 10^|scale| fits in BigInteger's 2^31-1 bit range: floor((2^31 - 1) / log2(10)). */
     private static final int MAX_REPRESENTABLE_DECIMAL_SCALE = 646_456_992;
     private static final int DOUBLE_Q_MIN = -1074;
@@ -281,6 +282,176 @@ final class NumberEncoder {
         buf.writeByte(WireTags.TAG_RATIO);
         writeBigIntegerPayload(buf, n);
         writeBigIntegerPayload(buf, d);
+    }
+
+    static void writeClojureDouble(ByteBuf buf, double d) {
+        long bits = (d == 0.0) ? 0L : Double.doubleToLongBits(d);
+        buf.ensureCapacity(9);
+        byte[] data = buf.data;
+        int p = buf.pos;
+        data[p] = (byte) WireTags.TAG_DOUBLE;
+        ByteBuf.LONG_BE.set(data, p + 1, bits);
+        buf.pos = p + 9;
+    }
+
+    static void writeClojureBigDecimal(ByteBuf buf, BigDecimal bd) {
+        buf.writeByte(WireTags.TAG_BIGDECIMAL);
+        if (bd.signum() == 0) {
+            writeIntPayload(buf, 0L);
+            writeIntPayload(buf, 0L);
+            return;
+        }
+        BigInteger unscaled = bd.unscaledValue();
+        if (unscaled.bitLength() < 64) {
+            long u = unscaled.longValue();
+            long scale = bd.scale();
+            while ((u % 10L) == 0L) {
+                u /= 10L;
+                scale--;
+            }
+            writeIntPayload(buf, u);
+            writeIntPayload(buf, scale);
+            return;
+        }
+        try {
+            BigDecimal stripped = bd.stripTrailingZeros();
+            writeBigIntegerPayload(buf, stripped.unscaledValue());
+            writeIntPayload(buf, stripped.scale());
+        } catch (ArithmeticException e) {
+            long scale = bd.scale();
+            BigInteger u = unscaled;
+            while (true) {
+                BigInteger[] qr = u.divideAndRemainder(TEN_POW_18);
+                if (qr[1].signum() == 0) {
+                    u = qr[0];
+                    scale -= 18L;
+                } else {
+                    break;
+                }
+            }
+            while (true) {
+                BigInteger[] qr = u.divideAndRemainder(BigInteger.TEN);
+                if (qr[1].signum() == 0) {
+                    u = qr[0];
+                    scale--;
+                } else {
+                    break;
+                }
+            }
+            writeBigIntegerPayload(buf, u);
+            writeIntPayload(buf, scale);
+        }
+    }
+
+    static void writeClojureRatio(ByteBuf buf, Ratio r) {
+        BigInteger n = r.numerator;
+        BigInteger d = r.denominator;
+        if (d.signum() == 0) {
+            throw new IllegalArgumentException("Cannot canonically serialize Ratio with zero denominator");
+        }
+        if (n.signum() == 0) {
+            buf.writeByte(WireTags.TAG_RATIO);
+            writeIntPayload(buf, 0L);
+            writeIntPayload(buf, 1L);
+            return;
+        }
+        if (d.signum() < 0) {
+            n = n.negate();
+            d = d.negate();
+        }
+        BigInteger g = n.gcd(d);
+        if (!g.equals(BigInteger.ONE)) {
+            n = n.divide(g);
+            d = d.divide(g);
+        }
+        buf.writeByte(WireTags.TAG_RATIO);
+        writeBigIntegerPayload(buf, n);
+        writeBigIntegerPayload(buf, d);
+    }
+
+    static void writeStrictByte(ByteBuf buf, byte v) {
+        buf.ensureCapacity(2);
+        byte[] data = buf.data;
+        int p = buf.pos;
+        data[p] = (byte) WireTags.TAG_BYTE;
+        data[p + 1] = v;
+        buf.pos = p + 2;
+    }
+
+    static void writeStrictShort(ByteBuf buf, short v) {
+        buf.ensureCapacity(3);
+        byte[] data = buf.data;
+        int p = buf.pos;
+        data[p] = (byte) WireTags.TAG_SHORT;
+        ByteBuf.SHORT_BE.set(data, p + 1, v);
+        buf.pos = p + 3;
+    }
+
+    static void writeStrictInt(ByteBuf buf, int v) {
+        buf.ensureCapacity(5);
+        byte[] data = buf.data;
+        int p = buf.pos;
+        data[p] = (byte) WireTags.TAG_INT32;
+        ByteBuf.INT_BE.set(data, p + 1, v);
+        buf.pos = p + 5;
+    }
+
+    static void writeStrictLong(ByteBuf buf, long v) {
+        buf.ensureCapacity(9);
+        byte[] data = buf.data;
+        int p = buf.pos;
+        data[p] = (byte) WireTags.TAG_INT64;
+        ByteBuf.LONG_BE.set(data, p + 1, v);
+        buf.pos = p + 9;
+    }
+
+    static void writeStrictBigInt(ByteBuf buf, BigInt bi) {
+        buf.writeByte(WireTags.TAG_BIGINT);
+        if (bi.bipart == null) {
+            writeIntPayload(buf, bi.lpart);
+        } else {
+            writeBigIntegerPayload(buf, bi.bipart);
+        }
+    }
+
+    static void writeStrictBigInteger(ByteBuf buf, BigInteger bi) {
+        buf.writeByte(WireTags.TAG_BIGINTEGER);
+        writeBigIntegerPayload(buf, bi);
+    }
+
+    static void writeStrictFloat(ByteBuf buf, float f) {
+        int bits = Float.floatToIntBits(f);
+        buf.ensureCapacity(5);
+        byte[] data = buf.data;
+        int p = buf.pos;
+        data[p] = (byte) WireTags.TAG_FLOAT32;
+        ByteBuf.INT_BE.set(data, p + 1, bits);
+        buf.pos = p + 5;
+    }
+
+    static void writeStrictDouble(ByteBuf buf, double d) {
+        long bits = Double.doubleToLongBits(d);
+        buf.ensureCapacity(9);
+        byte[] data = buf.data;
+        int p = buf.pos;
+        data[p] = (byte) WireTags.TAG_DOUBLE;
+        ByteBuf.LONG_BE.set(data, p + 1, bits);
+        buf.pos = p + 9;
+    }
+
+    static void writeStrictBigDecimal(ByteBuf buf, BigDecimal bd) {
+        buf.writeByte(WireTags.TAG_BIGDECIMAL);
+        writeBigIntegerPayload(buf, bd.unscaledValue());
+        writeIntPayload(buf, bd.scale());
+    }
+
+    static void writeStrictRatio(ByteBuf buf, Ratio r) {
+        if (r.denominator.signum() == 0) {
+            throw new IllegalArgumentException("Cannot canonically serialize Ratio with zero denominator");
+        }
+        buf.writeByte(WireTags.TAG_RATIO);
+        writeBigIntegerPayload(buf, r.numerator);
+        writeBigIntegerPayload(buf, r.denominator);
     }
 
     private static void writeDecimalLong(ByteBuf buf, long unscaled, int scale) {

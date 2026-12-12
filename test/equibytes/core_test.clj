@@ -254,6 +254,165 @@
                                   samples)]
           (is (empty? mismatches) (str "First mismatches: " (take 5 mismatches))))))))
 
+(deftest numbers-policy-test
+  (let [val-opts (eb/options {:numbers :value})
+        clj-opts (eb/options {:numbers :clojure})
+        strict-opts (eb/options {:numbers :strict})
+        custom-enc {CustomType (fn [^CustomType c] [(.-x c) (.-y c)])}]
+    (testing ":numbers :value matches default behavior"
+      (is (identical? (eb/options nil) val-opts))
+      (is (identical? (eb/options nil) (eb/options {:numbers nil})))
+      (is (all-equal? [1 (int 1) 1N 1.0 (float 1.0) 1M 1.00M] val-opts)))
+
+    (testing ":numbers :clojure matches Clojure = categories"
+      (are [group] (all-equal? group clj-opts)
+        [0 (byte 0) (short 0) (int 0) 0N BigInteger/ZERO]
+        [1 (byte 1) (short 1) (int 1) 1N BigInteger/ONE]
+        [-1 (byte -1) (short -1) (int -1) -1N (BigInteger/valueOf -1)]
+        [Long/MAX_VALUE (bigint Long/MAX_VALUE) (BigInteger/valueOf Long/MAX_VALUE)]
+        [Long/MIN_VALUE (bigint Long/MIN_VALUE) (BigInteger/valueOf Long/MIN_VALUE)]
+        [100000000000000000000000000000N (BigInteger. "100000000000000000000000000000")]
+
+        [0.0 -0.0 (float 0.0) (float -0.0)]
+        [1.0 (float 1.0)]
+        [0.5 (float 0.5)]
+        [##Inf Float/POSITIVE_INFINITY]
+        [##-Inf Float/NEGATIVE_INFINITY]
+        [##NaN Float/NaN (Double/longBitsToDouble 0x7ff8000000000001) (Float/intBitsToFloat 0x7fc00001)]
+
+        [0M 0.0M 0.000M (BigDecimal. "-0.0")
+         (BigDecimal. BigInteger/ZERO Integer/MIN_VALUE)
+         (BigDecimal. BigInteger/ZERO Integer/MAX_VALUE)
+         (BigDecimal. "0E+1000000")]
+        [1M 1.0M 1.000M (BigDecimal. "1E0") (BigDecimal. "10E-1")]
+        [0.5M 0.500M]
+        [1E29M 100000000000000000000000000000M 100000000000000000000000000000.00M]
+        [(BigDecimal. "1E+500000") (BigDecimal. "10E+499999")]
+        ;; Fast path and BigInteger scale-underflow fallback agree at Integer/MIN_VALUE
+        [(BigDecimal. BigInteger/TEN Integer/MIN_VALUE)
+         (BigDecimal. (BigInteger/valueOf 100) (inc Integer/MIN_VALUE))
+         (BigDecimal. (.pow BigInteger/TEN 20) (+ Integer/MIN_VALUE 19))]
+        [(BigDecimal. (.pow BigInteger/TEN 100) Integer/MIN_VALUE)
+         (BigDecimal. (.pow BigInteger/TEN 101) (inc Integer/MIN_VALUE))]
+
+        [1/2 (Ratio. (BigInteger/valueOf 2) (BigInteger/valueOf 4))
+         (Ratio. (BigInteger/valueOf -1) (BigInteger/valueOf -2))]
+        [(Ratio. BigInteger/ZERO BigInteger/ONE) (Ratio. BigInteger/ZERO (BigInteger/valueOf 5))]
+        [(Ratio. BigInteger/ONE BigInteger/ONE)
+         (Ratio. (BigInteger/valueOf 2) (BigInteger/valueOf 2))
+         (Ratio. (BigInteger/valueOf -3) (BigInteger/valueOf -3))])
+
+      (are [group] (all-distinct? group clj-opts)
+        [0 0.0 0M (Ratio. BigInteger/ZERO BigInteger/ONE)]
+        [1 1.0 1M (Ratio. BigInteger/ONE BigInteger/ONE)]
+        [0.5 0.5M 1/2]
+        [0.1 0.1M 1/10 (float 0.1)]
+        [1/3 0.3333333333333333]
+        [##-Inf ##Inf ##NaN]
+        [(BigDecimal. "1E+500000") (BigDecimal. "1E+500001")])
+
+      ;; :max-bigdecimal-scale is accepted without effect under :clojure
+      (is (bytes= (BigDecimal. "1E+500000") (BigDecimal. "10E+499999")
+                  {:numbers :clojure :max-bigdecimal-scale 0}))
+      (is (thrown? IllegalArgumentException
+                   (eb/serialize (Ratio. BigInteger/ONE BigInteger/ZERO) clj-opts))))
+
+    (testing ":numbers :strict separates concrete JVM numeric types and BigDecimal scale"
+      (are [group] (all-equal? group strict-opts)
+        [1N (clojure.lang.BigInt/fromBigInteger BigInteger/ONE)]
+        [100000000000000000000000000000N
+         (clojure.lang.BigInt/fromBigInteger (BigInteger. "100000000000000000000000000000"))]
+        [##NaN (Double/longBitsToDouble 0x7ff8000000000001)]
+        [Float/NaN (Float/intBitsToFloat 0x7fc00001)]
+        [0.0M (BigDecimal. "-0.0")])
+
+      (are [group] (all-distinct? group strict-opts)
+        [(byte 1) (short 1) (int 1) 1 1N BigInteger/ONE
+         (float 1.0) 1.0 1M 1.0M 1.00M
+         (Ratio. BigInteger/ONE BigInteger/ONE)
+         (Ratio. (BigInteger/valueOf 2) (BigInteger/valueOf 2))]
+        [(byte 0) (short 0) (int 0) 0 0N BigInteger/ZERO
+         (float 0.0) (float -0.0) 0.0 -0.0
+         0M 0.0M 0.00M
+         (Ratio. BigInteger/ZERO BigInteger/ONE)
+         (Ratio. BigInteger/ZERO (BigInteger/valueOf 5))]
+        [1/2
+         (Ratio. (BigInteger/valueOf 2) (BigInteger/valueOf 4))
+         (Ratio. (BigInteger/valueOf -1) (BigInteger/valueOf -2))]
+        [Float/NaN Double/NaN
+         Float/POSITIVE_INFINITY Double/POSITIVE_INFINITY
+         Float/NEGATIVE_INFINITY Double/NEGATIVE_INFINITY])
+
+      ;; :max-bigdecimal-scale is accepted without effect under :strict
+      (is (not (bytes= (BigDecimal. BigInteger/ONE Integer/MIN_VALUE)
+                       (BigDecimal. BigInteger/ONE Integer/MAX_VALUE)
+                       {:numbers :strict :max-bigdecimal-scale 0})))
+      (is (thrown? IllegalArgumentException
+                   (eb/serialize (Ratio. BigInteger/ONE BigInteger/ZERO) strict-opts))))
+
+    (testing "collections, metadata, custom encoders, and write-to respect :numbers policy"
+      (is (= {:value-int-long true
+              :value-int-double true
+              :clojure-int-long true
+              :clojure-int-double false
+              :strict-int-long false
+              :strict-int-double false
+              :meta-clojure-eq true
+              :meta-clojure-neq false
+              :meta-strict-neq false
+              :custom-clojure-eq true
+              :custom-clojure-neq false
+              :custom-strict-neq false}
+             {:value-int-long (bytes= {:a 1} {:a (int 1)} val-opts)
+              :value-int-double (bytes= {:a 1} {:a 1.0} val-opts)
+              :clojure-int-long (bytes= {:a 1} {:a (int 1)} clj-opts)
+              :clojure-int-double (bytes= {:a 1} {:a 1.0} clj-opts)
+              :strict-int-long (bytes= {:a 1} {:a (int 1)} strict-opts)
+              :strict-int-double (bytes= {:a 1} {:a 1.0} strict-opts)
+              :meta-clojure-eq (bytes= (with-meta [1] {:v 1}) (with-meta [1] {:v (int 1)})
+                                       {:numbers :clojure :include-meta? true})
+              :meta-clojure-neq (bytes= (with-meta [1] {:v 1}) (with-meta [1] {:v 1.0})
+                                        {:numbers :clojure :include-meta? true})
+              :meta-strict-neq (bytes= (with-meta [1] {:v 1}) (with-meta [1] {:v (int 1)})
+                                       {:numbers :strict :include-meta? true})
+              :custom-clojure-eq (bytes= (->CustomType 1 2) (->CustomType (int 1) 2N)
+                                         {:numbers :clojure :encoders custom-enc})
+              :custom-clojure-neq (bytes= (->CustomType 1 2) (->CustomType 1.0 2)
+                                          {:numbers :clojure :encoders custom-enc})
+              :custom-strict-neq (bytes= (->CustomType 1 2) (->CustomType (int 1) 2)
+                                         {:numbers :strict :encoders custom-enc})}))
+
+      ;; Mixed-number maps and sets serialize deterministically regardless of insertion order
+      (are [opts] (and (bytes= {1 :a 1.0 :b} (array-map 1.0 :b 1 :a) opts)
+                       (bytes= #{1 1.0 1M} (hash-set 1M 1.0 1) opts))
+        val-opts
+        clj-opts
+        strict-opts)
+
+      ;; write-to matches serialize across policies
+      (let [sample {:i (int 1) :l 1 :f (float 1.0) :d 1.0 :m 1.00M :r 1/2}]
+        (are [opts] (let [expected (eb/serialize sample opts)
+                          baos (ByteArrayOutputStream.)]
+                      (eb/write-to baos sample opts)
+                      (Arrays/equals expected (.toByteArray baos)))
+          val-opts
+          clj-opts
+          strict-opts)))
+
+    (testing "primitive arrays are unchanged across :numbers policies"
+      (let [fa1 (float-array [0.0 Float/NaN 1.5])
+            fa2 (float-array [(float -0.0) (Float/intBitsToFloat 0x7fc00001) 1.5])
+            da1 (double-array [0.0 Double/NaN 1.5])
+            da2 (double-array [-0.0 (Double/longBitsToDouble 0x7ff8000000000001) 1.5])]
+        (are [opts] (and (bytes= fa1 fa2 opts) (bytes= da1 da2 opts))
+          val-opts
+          clj-opts
+          strict-opts)
+        (is (every? #(Arrays/equals (eb/serialize fa1 val-opts) (eb/serialize fa1 %))
+                    [clj-opts strict-opts]))
+        (is (every? #(Arrays/equals (eb/serialize da1 val-opts) (eb/serialize da1 %))
+                    [clj-opts strict-opts]))))))
+
 (deftest sequential-collections-test
   (testing "equal sequential collections serialize identically"
     (are [group] (all-equal? group)
@@ -928,12 +1087,28 @@
     (is (identical? (eb/options nil) (eb/options {:encoders {}})))
     (is (identical? (eb/options nil) (eb/options {:max-bigdecimal-scale nil})))
     (is (identical? (eb/options nil) (eb/options {:max-bigdecimal-scale 100000})))
+    (is (identical? (eb/options nil) (eb/options {:numbers nil})))
+    (is (identical? (eb/options nil) (eb/options {:numbers :value})))
+    (is (identical? SerializerOptions/DEFAULT (SerializerOptions/compile false nil 100000)))
+    (is (identical? SerializerOptions/DEFAULT (SerializerOptions/ephemeral false nil 100000)))
+    (is (identical? (eb/options {:numbers :clojure}) (eb/options {:numbers :clojure})))
+    (is (identical? (eb/options {:numbers :strict :include-meta? true})
+                    (eb/options {:numbers :strict :include-meta? true})))
     (let [compiled (eb/options {:include-meta? true})]
       (is (identical? compiled (eb/options compiled))))
 
     (are [expr] (thrown? IllegalArgumentException (expr))
       #(eb/options :not-a-map)
       #(eb/options {:include-meta true})
+      #(eb/options {:numbers :invalid})
+      #(eb/options {:numbers "clojure"})
+      #(eb/options {:numbers 1})
+      #(eb/options {:numbers true})
+      #(eb/serialize 1 {:numbers :invalid})
+      #(equibytes.SerializerOptions/compile false nil 100000 -1)
+      #(equibytes.SerializerOptions/compile false nil 100000 3)
+      #(equibytes.SerializerOptions/ephemeral false nil 100000 -1)
+      #(equibytes.SerializerOptions/ephemeral false nil 100000 3)
       #(eb/options {:max-bigdecimal-scale -1})
       #(eb/options {:max-bigdecimal-scale 1.5})
       #(eb/options {:max-bigdecimal-scale "100"})
