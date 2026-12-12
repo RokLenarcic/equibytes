@@ -58,12 +58,15 @@ import java.time.temporal.TemporalAccessor;
 import java.time.temporal.TemporalAdjuster;
 import java.time.temporal.TemporalAmount;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Date;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.RandomAccess;
 import java.util.Set;
 import java.util.UUID;
@@ -143,6 +146,8 @@ public final class SerializerOptions {
             Map.class,
             Set.class,
             List.class,
+            Queue.class,
+            Deque.class,
             Map.Entry.class,
             // Broad Clojure interfaces & structural types
             IFn.class,
@@ -280,7 +285,8 @@ public final class SerializerOptions {
         }
         if (isStandardJdkModule(cls)
                 && (Map.class.isAssignableFrom(cls)
-                || Collection.class.isAssignableFrom(cls)
+                || List.class.isAssignableFrom(cls)
+                || Set.class.isAssignableFrom(cls)
                 || Map.Entry.class.isAssignableFrom(cls))) {
             return true;
         }
@@ -333,10 +339,11 @@ public final class SerializerOptions {
     /**
      * Deterministic resolution:
      * 0. Built-in / disallowed concrete types (arrays, IMeta, records, built-in scalars/values,
-     *    dates, java.time, Enum, standard JDK/Clojure collections) always use built-in dispatch
+     *    dates, java.time, Enum, standard JDK Map/List/Set/Map.Entry and Clojure collections)
+     *    always use built-in dispatch
      * 1. Exact class match in custom encoders
      * 2. Closest superclass match in custom encoders
-     * 3. Closest interface match (BFS from class & superclasses' interfaces)
+     * 3. Most-specific matching interface (ties broken by BFS order from class & superclasses' interfaces)
      * 4. Built-in type kind
      */
     static ResolvedHandler resolve(Class<?> cls, Map<Class<?>, IFn> encoders) {
@@ -365,11 +372,14 @@ public final class SerializerOptions {
                 }
             }
         }
+        List<Class<?>> matched = null;
         while (!queue.isEmpty()) {
             Class<?> iface = queue.poll();
-            fn = encoders.get(iface);
-            if (fn != null) {
-                return new ResolvedHandler(CanonicalSerializer.KIND_CUSTOM, iface.getName(), fn);
+            if (encoders.containsKey(iface)) {
+                if (matched == null) {
+                    matched = new ArrayList<>(4);
+                }
+                matched.add(iface);
             }
             for (Class<?> parent : iface.getInterfaces()) {
                 if (seen.add(parent)) {
@@ -377,7 +387,29 @@ public final class SerializerOptions {
                 }
             }
         }
+        if (matched != null) {
+            Class<?> best = selectMostSpecificInterface(matched);
+            return new ResolvedHandler(CanonicalSerializer.KIND_CUSTOM, best.getName(), encoders.get(best));
+        }
 
         return forBuiltin(CanonicalSerializer.BUILTIN_KIND.get(cls));
+    }
+
+    private static Class<?> selectMostSpecificInterface(List<Class<?>> matched) {
+        int n = matched.size();
+        for (int i = 0; i < n - 1; i++) {
+            Class<?> candidate = matched.get(i);
+            boolean dominated = false;
+            for (int j = 0; j < n; j++) {
+                if (i != j && candidate.isAssignableFrom(matched.get(j))) {
+                    dominated = true;
+                    break;
+                }
+            }
+            if (!dominated) {
+                return candidate;
+            }
+        }
+        return matched.get(n - 1);
     }
 }

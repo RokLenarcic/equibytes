@@ -35,6 +35,24 @@
                     (pr-str k))))))
   (normalize-encoders (:encoders opts)))
 
+(defn- build-options
+  ^SerializerOptions [opts persistent?]
+  (cond
+    (nil? opts) SerializerOptions/DEFAULT
+    (instance? SerializerOptions opts) opts
+    (map? opts) (let [encoders (validate-options-map opts)
+                      max-scale (parse-max-bigdecimal-scale (:max-bigdecimal-scale opts))]
+                  (if persistent?
+                    (SerializerOptions/compile (boolean (:include-meta? opts))
+                                               encoders
+                                               (int max-scale))
+                    (SerializerOptions/ephemeral (boolean (:include-meta? opts))
+                                                 encoders
+                                                 (int max-scale))))
+    :else (throw (IllegalArgumentException.
+                   (str "Unsupported options (expected map, nil, or equibytes.core/options): "
+                        (.getName (class opts)))))))
+
 (defn options
   "Compiles an immutable, thread-safe options object for repeated use with
   [[serialize]] and [[write-to]]. Custom `:encoders` are backed by a lock-free
@@ -49,40 +67,18 @@
     non-zero `BigDecimal` into its canonical rational form. Larger scales throw
     `IllegalArgumentException` rather than allocating huge `BigInteger`s.
   - `:encoders` (map of `Class` -> `(fn [x] canonical-value)`): custom value
-    projections checked in exact-class -> superclass -> interface order. Each
-    encoded value is tagged with the matched class/interface name so custom
-    types cannot collide with built-ins or each other. Custom encoders are
-    disallowed for primitives, arrays, `IMeta` types, records, dates, built-in
-    scalar and value types, standard JDK/Clojure collections, and broad types
+    projections checked in exact-class -> superclass -> most-specific interface
+    (ties broken by BFS order) order. Each encoded value is tagged with the
+    matched class/interface name so custom types cannot collide with built-ins
+    or each other. Custom encoders are disallowed for primitives, arrays,
+    `IMeta` types, records, dates, built-in scalar and value types, standard
+    JDK `Map`/`List`/`Set`/`Map$Entry` and Clojure collections, and broad types
     such as `Object`, `IFn`, `IType`, `IProxy`, `Comparable`, `Map`, `Set`,
-    `List`, and `Map$Entry`. User-defined `deftype`s, domain Java classes,
-    user interfaces, and custom `Map$Entry` or collection subclasses are supported."
+    `List`, `Queue`, `Deque`, and `Map$Entry`. User-defined `deftype`s, domain
+    Java classes, user interfaces, and custom `Map$Entry` or collection
+    subclasses are supported."
   ^SerializerOptions [opts]
-  (cond
-    (nil? opts) SerializerOptions/DEFAULT
-    (instance? SerializerOptions opts) opts
-    (map? opts) (let [encoders (validate-options-map opts)
-                      max-scale (parse-max-bigdecimal-scale (:max-bigdecimal-scale opts))]
-                  (SerializerOptions/compile (boolean (:include-meta? opts))
-                                             encoders
-                                             (int max-scale)))
-    :else (throw (IllegalArgumentException.
-                   (str "Unsupported options (expected map, nil, or equibytes.core/options): "
-                        (.getName (class opts)))))))
-
-(defn- ->options
-  ^SerializerOptions [opts]
-  (cond
-    (nil? opts) SerializerOptions/DEFAULT
-    (instance? SerializerOptions opts) opts
-    (map? opts) (let [encoders (validate-options-map opts)
-                      max-scale (parse-max-bigdecimal-scale (:max-bigdecimal-scale opts))]
-                  (SerializerOptions/ephemeral (boolean (:include-meta? opts))
-                                               encoders
-                                               (int max-scale)))
-    :else (throw (IllegalArgumentException.
-                   (str "Unsupported options (expected map, nil, or equibytes.core/options): "
-                        (.getName (class opts)))))))
+  (build-options opts true))
 
 (defn serialize
   "Returns a canonical byte array representing `x` under Equibytes' transitive,
@@ -103,7 +99,7 @@
   (^bytes [x]
    (CanonicalSerializer/serialize x SerializerOptions/DEFAULT))
   (^bytes [x opts]
-   (CanonicalSerializer/serialize x (->options opts))))
+   (CanonicalSerializer/serialize x (build-options opts false))))
 
 (defn write-to
   "Streams the canonical byte representation of `x` directly to `sink`, which
@@ -126,7 +122,7 @@
   ([sink x]
    (write-to sink x nil))
   ([sink x opts]
-   (let [resolved (->options opts)]
+   (let [resolved (build-options opts false)]
      (cond
        (instance? OutputStream sink)
        (CanonicalSerializer/writeTo ^OutputStream sink x resolved)

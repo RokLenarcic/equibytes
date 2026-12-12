@@ -1,11 +1,74 @@
 # Equibytes
 
-Equibytes is a Clojure library for canonical byte serialization (intended for
-hashing and deterministic byte comparison, not deserialization). Supported
-values serialize under a transitive, value-based equivalence relation aligned
-with Clojure's `=` and transitive numeric `==`—for example, `[1 2]` and
-`'(1 2)`, `{:a 1 :b 2}` and `{:b 2 :a 1}`, or `0.1`, `0.1M`, and `1/10`
-produce identical bytes.
+**Same contents to same bytes.**
+
+Equibytes turns Clojure data structures into deterministic, collision-resistant
+bytes for hashing, cache keys, content addressing, deduplication, and payload
+signing. It is a zero-dependency, high-performance canonical byte serializer
+built in Java for one-way hashing and comparison rather than deserialization.
+
+## Why Equibytes?
+
+Computing a reliable hash over a Clojure data structure has several pitfalls
+that are easy to overlook with `pr-str`, JSON, or general-purpose serializers
+such as Nippy or Transit:
+
+- **Unstable collection ordering:** `{:a 1 :b 2}` and `{:b 2 :a 1}` can
+  serialize differently, a map's iteration order changes when it crosses the
+  8-key `array-map` → `hash-map` threshold, and nested maps and sets inherit
+  the same instability. Converting to `sorted-map` or `sorted-set` fails when
+  entries contain `nil`, maps/sets, or mixed types that are not `Comparable`.
+- **Distinct concrete sequence types:** `[1 2]`, `'(1 2)`, `(lazy-seq [1 2])`,
+  `MapEntry`, and `java.util.ArrayList` compare equal under `=`, yet produce
+  different output under `pr-str`, EDN, or Nippy.
+- **Numeric representation differences:** `1`, `(int 1)`, `1N`, `1.0`, and
+  `1.00M` represent the same value, as do `-0.0` and `0.0`, or `0.1`, `0.1M`,
+  and `1/10`; floating-point formatting in `Double.toString` also changed in
+  JDK 19. Conversely, coercing numbers to `double` introduces false collisions
+  (`9007199254740992` vs. `9007199254740993`, or `1/3` vs. `0.3333333333333333`).
+- **Type and framing collisions:** Formats such as JSON conflate `:foo` with
+  `"foo"`, `[]` with `#{}`, and `defrecord`s with plain maps (or distinct
+  record classes with identical fields). Unframed concatenation blurs
+  boundaries such as `["a" "bc"]` vs. `["ab" "c"]`.
+- **Serialization overhead:** General-purpose serializers emit round-trip
+  metadata and materialize full strings or byte arrays before you can feed them
+  to a `MessageDigest`.
+
+Equibytes addresses all of these with a compact, strictly prefix-free wire
+format: unordered collections are ordered by their canonical bytes (never via
+`Comparable`), finite numbers are reduced to exact rationals with cross-JDK
+Schubfach float normalization, and a Java core with `ClassValue` dispatch
+streams directly to a `MessageDigest` or `OutputStream` on JDK 11+ with zero
+dependencies beyond Clojure itself.
+
+## Usage
+
+```clojure
+(require '[equibytes.core :as eb])
+(import '[java.security MessageDigest]
+        '[java.util Arrays])
+
+;; Different representations, same contents -> identical bytes:
+(Arrays/equals
+  (eb/serialize {:b [1 2] :a #{0.1M :x}})
+  (eb/serialize (sorted-map :a #{1/10 :x} :b '(1.0 2N))))
+;; => true
+
+;; Stream directly to a MessageDigest or OutputStream:
+(let [md (MessageDigest/getInstance "SHA-256")]
+  (eb/write-to md {:b [1 2] :a #{0.1M :x}})
+  (.digest md))
+
+;; Include metadata (ignored by default, matching Clojure's =):
+(eb/serialize (with-meta [1 2] {:tag :v}) {:include-meta? true})
+
+;; Custom encoders (pre-compiled with ClassValue cache for repeated use):
+(deftype Point [x y])
+(def opts
+  (eb/options {:encoders {Point (fn [^Point p] [(.-x p) (.-y p)])}}))
+
+(eb/serialize (->Point 1 2) opts)
+```
 
 ## Supported Types
 
@@ -23,30 +86,6 @@ produce identical bytes.
   `YearMonth`, `MonthDay`)
 - `Enum`, `Pattern`, `URI`, `Class`, currently interned `Var`, `TaggedLiteral`, `ReaderConditional`
 - All Java primitive arrays (`byte[]`..`double[]`) and `Object[]`
-
-## Usage
-
-```clojure
-(require '[equibytes.core :as eb])
-
-(eb/serialize {:b [1 2] :a #{0.1M :x}})
-;; => #object["[B" ...]
-
-;; Include metadata (ignored by default):
-(eb/serialize (with-meta [1 2] {:tag :v}) {:include-meta? true})
-
-;; Custom encoders (pre-compiled with ClassValue cache for repeated use):
-(deftype Point [x y])
-(def opts
-  (eb/options {:encoders {Point (fn [^Point p] [(.-x p) (.-y p)])}}))
-
-(eb/serialize (->Point 1 2) opts)
-
-;; Stream directly to an OutputStream or MessageDigest:
-(let [md (java.security.MessageDigest/getInstance "SHA-256")]
-  (eb/write-to md {:a 1 :b 2} opts)
-  (.digest md))
-```
 
 ## Notes & Caveats
 
@@ -86,9 +125,10 @@ produce identical bytes.
 - **Custom encoders:** Custom `:encoders` are intended for domain types
   (`deftype`s, Java classes, user interfaces, custom `Map$Entry` subtypes, etc.).
   Registering encoders for primitives, arrays, `IMeta` types, records, dates,
-  built-in scalars/value types, standard JDK/Clojure collections, or broad types
-  such as `Object`, `IFn`, `IType`, `IProxy`, `Comparable`, `Map`, `List`, `Set`,
-  and `Map$Entry` is disallowed and throws `IllegalArgumentException`.
+  built-in scalars/value types, standard JDK `Map`/`List`/`Set`/`Map$Entry` or
+  Clojure collections, or broad types such as `Object`, `IFn`, `IType`,
+  `IProxy`, `Comparable`, `Map`, `List`, `Set`, `Queue`, `Deque`, and
+  `Map$Entry` is disallowed and throws `IllegalArgumentException`.
 
 ## Development
 
@@ -105,3 +145,41 @@ clojure -T:build ci        # Run tests and build equibytes-0.1.<commit-count>.ja
 
 The build version is derived from the number of commits reachable from `HEAD`,
 so building the JAR requires Git metadata to be available.
+
+## Benchmarks
+
+Criterium `quick-benchmark` mean latencies on OpenJDK 25.0.5 / Clojure 1.12.2
+(Apple Silicon, 14 CPUs) comparing Equibytes against Nippy `3.10.1` and
+Charred `1.044` (using Charred's pre-built `write-json-fn`).
+
+Only Equibytes canonicalizes values (sorting map keys by canonical bytes and
+normalizing numbers to reduced rationals); Nippy and Charred serialize maps in
+raw iteration order and emit raw IEEE 754 doubles or JSON strings.
+
+### Serialize to `byte[]` / `String`
+
+| Payload | Equibytes | Nippy `fast-freeze` | Nippy `freeze` | Charred → UTF-8 bytes | Charred → `String` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **small-map** (6 keys) | **0.24 µs** (92 B) | 0.26 µs (87 B) | 0.28 µs (91 B) | 1.02 µs (103 B) | 0.88 µs |
+| **medium-nested** (25 nested maps) | 11.8 µs (4,507 B) | 9.48 µs (2,715 B) | **9.42 µs** (2,719 B) | 19.3 µs (4,744 B) | 19.5 µs |
+| **large-500-maps** (500 × 8-key maps) | 182.6 µs (83,224 B) | **133.8 µs** (52,651 B) | 172.6 µs (14,206 B\*) | 277.5 µs (87,500 B) | 274.9 µs |
+| **wide-200-map** (1 × 200-key map) | 14.6 µs (3,392 B) | 8.96 µs (3,323 B) | **8.85 µs** (3,327 B) | 12.6 µs (3,725 B) | 12.3 µs |
+| **numeric-1000** (500 longs + 500 `0.1*i` doubles) | 16.3 µs (6,539 B) | **8.37 µs** (5,738 B) | 8.44 µs (5,742 B) | 29.5 µs (6,793 B) | 30.3 µs |
+
+\*Default `nippy/freeze` applies LZ4 compression on larger payloads; Nippy `3.10.1` also deduplicates repeated keywords/strings within a payload.
+
+### End-to-End SHA-256 Hashing
+
+| Payload | Equibytes (`write-to`) | Nippy `fast-freeze` + MD | Nippy `freeze-to-out!` stream | Charred bytes + MD | Charred stream |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **small-map** | **0.35 µs** | 0.47 µs | 0.50 µs | 1.06 µs | 1.09 µs |
+| **medium-nested** | 12.9 µs | **10.6 µs** | 24.1 µs | 19.2 µs | 18.8 µs |
+| **large-500-maps** | 194.7 µs | **163.1 µs** | 340.5 µs | 289.0 µs | 272.3 µs |
+| **wide-200-map** | 15.9 µs | **9.90 µs** | 12.6 µs | 14.0 µs | 14.0 µs |
+| **numeric-1000** | 18.4 µs | **10.5 µs** | 24.6 µs | 32.8 µs | 32.7 µs |
+
+Equibytes is faster than Charred across typical nested, small, and numeric
+payloads, faster than Nippy on small cache-key maps, and within ~1.2–1.35× of
+`nippy/fast-freeze` on medium and large nested maps—while sorting every map
+canonically, normalizing floats to exact rationals, and streaming directly into
+a `MessageDigest` without buffering the full output.

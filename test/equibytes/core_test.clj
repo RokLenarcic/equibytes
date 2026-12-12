@@ -4,7 +4,8 @@
   (:import [clojure.lang Atom Delay IFn IMeta IObj IPersistentMap IPersistentSet IProxy IRecord IType
                          MapEntry PersistentQueue Ratio Sequential Symbol Var Volatile]
            [equibytes CanonicalSerializer SerializerOptions]
-           [java.io ByteArrayOutputStream IOException OutputStream Serializable]
+           [java.io ByteArrayInputStream ByteArrayOutputStream Closeable Flushable IOException OutputStream Serializable]
+           [java.lang AutoCloseable]
            [java.math BigDecimal BigInteger]
            [java.net URI URL]
            [java.nio ByteBuffer]
@@ -13,9 +14,9 @@
            [java.time DayOfWeek Duration Instant LocalDate LocalDateTime LocalTime
                       MonthDay OffsetDateTime OffsetTime Period Year YearMonth
                       ZoneId ZoneOffset ZonedDateTime]
-           [java.util AbstractMap$SimpleEntry ArrayList Arrays Collection Comparator Date
-                      EnumMap EnumSet HashMap HashSet LinkedHashMap LinkedHashSet LinkedList List Map
-                      Map$Entry Optional Random Set TreeMap TreeSet UUID]
+           [java.util AbstractMap$SimpleEntry ArrayDeque ArrayList Arrays Collection Comparator Date
+                      Deque EnumMap EnumSet HashMap HashSet LinkedHashMap LinkedHashSet LinkedList
+                      List Map Map$Entry Optional PriorityQueue Queue Random Set TreeMap TreeSet UUID]
            [java.util.concurrent Callable Executors TimeUnit]
            [java.util.regex Pattern]))
 
@@ -50,8 +51,28 @@
   (setValue [_ _] (throw (UnsupportedOperationException.))))
 
 (deftype CustomCloseable [v]
-  java.io.Closeable
+  Closeable
   (close [_]))
+
+(deftype OnlyAutoCloseable [v]
+  AutoCloseable
+  (close [_]))
+
+(deftype OnlyFlushable [v]
+  Flushable
+  (flush [_]))
+
+(deftype ParentFirstCloseable [v]
+  AutoCloseable
+  (close [_])
+  Closeable)
+
+(deftype ParentFlushableCloseable [v]
+  AutoCloseable
+  (close [_])
+  Flushable
+  (flush [_])
+  Closeable)
 
 (defn- bytes=
   ([a b] (Arrays/equals ^bytes (eb/serialize a) ^bytes (eb/serialize b)))
@@ -356,7 +377,12 @@
              (LinkedHashSet. items)
              (LinkedHashSet. ^Collection rev-items)
              (into (sorted-set-by cmp) items)
-             (doto (TreeSet. cmp) (.addAll rev-items))])))))
+             (doto (TreeSet. cmp) (.addAll rev-items))]))))
+
+  (testing "sorted sets follow value-based canonical equivalence where Clojure = is lossy or comparator-dependent"
+    (are [a b] (and (= a b) (not (bytes= a b)))
+      (sorted-set 1/3) (sorted-set 0.3333333333333333)
+      (sorted-set-by String/CASE_INSENSITIVE_ORDER "a") (sorted-set-by String/CASE_INSENSITIVE_ORDER "A"))))
 
 (deftest maps-canonicalization-test
   (testing "maps are independent of order, implementation, and comparator"
@@ -437,7 +463,12 @@
                          (range 12)))]
       (is (= m1 m2))
       (is (bytes= m1 m2))
-      (is (bytes= (nest false) (nest true))))))
+      (is (bytes= (nest false) (nest true)))))
+
+  (testing "sorted maps follow value-based canonical equivalence where Clojure = is lossy or comparator-dependent"
+    (are [a b] (and (= a b) (not (bytes= a b)))
+      (sorted-map 1/3 :v) (sorted-map 0.3333333333333333 :v)
+      (sorted-map-by String/CASE_INSENSITIVE_ORDER "a" 1) (sorted-map-by String/CASE_INSENSITIVE_ORDER "A" 1))))
 
 (deftest records-test
   (testing "equal records serialize identically regardless of extra-key order"
@@ -721,6 +752,18 @@
       (is (bytes= ev1 ev2 super-opts))
       ;; Super-interface BFS match (CustomCloseable -> Closeable -> AutoCloseable)
       (is (bytes= (->CustomCloseable {:a 1 :b 2}) (->CustomCloseable {:b 2 :a 1}) super-opts))
+      ;; Most-specific interface beats parent interface regardless of declaration order or subclass re-declaration
+      (let [spec-opts (eb/options {:encoders {AutoCloseable (constantly :parent)
+                                              Closeable (constantly :child)}})
+            tie-opts (eb/options {:encoders {AutoCloseable (constantly :parent)
+                                             Flushable (constantly :flush)
+                                             Closeable (constantly :child)}})
+            sub-redecl (proxy [ByteArrayInputStream AutoCloseable] [(byte-array 0)])]
+        (is (all-equal? [(->CustomCloseable 1) (->ParentFirstCloseable 1) sub-redecl] spec-opts))
+        (is (not (bytes= (->ParentFirstCloseable 1) (->OnlyAutoCloseable 1) spec-opts)))
+        ;; Non-dominated unrelated interfaces preserve BFS declaration order (Flushable before Closeable)
+        (is (bytes= (->ParentFlushableCloseable 1) (->OnlyFlushable 1) tie-opts))
+        (is (not (bytes= (->ParentFlushableCloseable 1) (->CustomCloseable 1) tie-opts))))
       ;; Ad-hoc empty encoders map matches default / include-meta?
       (is (Arrays/equals ^bytes (eb/serialize [1 2]) ^bytes (eb/serialize [1 2] {:encoders {}})))
       (is (Arrays/equals ^bytes (eb/serialize (with-meta [1 2] {:m 1}) {:include-meta? true})
@@ -729,10 +772,12 @@
       (is (thrown? IllegalArgumentException (eb/serialize (->CustomTypeB 1 2) {:encoders {CustomType (constantly 1)}})))
       (is (thrown? IllegalArgumentException (eb/serialize (atom 1) super-opts)))))
 
-  (testing "custom encoders work for Delay, Volatile, Optional, and custom Map$Entry subtypes, while records ignore them"
+  (testing "custom encoders work for Delay, Volatile, Optional, ArrayDeque, PriorityQueue, and custom Map$Entry subtypes, while records ignore them"
     (let [opts (eb/options {:encoders {Volatile deref
                                        Delay deref
                                        Optional #(if (.isPresent ^Optional %) [:some (.get ^Optional %)] [:none])
+                                       ArrayDeque vec
+                                       PriorityQueue set
                                        CustomEntry (fn [^CustomEntry e] [(.getKey e) (.getValue e)])
                                        IValPair (fn [^IValPair p] [(.getFirst p) (.getSecond p)])}})
           custom-pmap-encoders (let [m {CustomType (fn [^CustomType c] [(.-x c) (.-y c)])}]
@@ -744,6 +789,10 @@
       (is (bytes= (delay [1 2]) (delay (list 1 2)) opts))
       (is (bytes= (Optional/of 1) (Optional/of 1.0) opts))
       (is (all-distinct? [(Optional/of 1) (Optional/empty) [:some 1] [:none]] opts))
+      (is (bytes= (ArrayDeque. [1 2]) (ArrayDeque. [1.0 2N]) opts))
+      (is (not (bytes= (ArrayDeque. [1 2]) [1 2] opts)))
+      (is (bytes= (PriorityQueue. [3 1 2]) (PriorityQueue. [2 3 1]) opts))
+      (is (not (bytes= (PriorityQueue. [1 2 3]) #{1 2 3} opts)))
       ;; Custom Map$Entry subtype overrides default Map$Entry encoding and stays distinct from [:a 1]
       (is (bytes= (->CustomEntry :a 1) (->CustomEntry :a 1.0) opts))
       (is (not (bytes= (->CustomEntry :a 1) [:a 1] opts)))
@@ -809,11 +858,15 @@
       Map
       Set
       List
+      Queue
+      Deque
       Map$Entry
       MapEntry
       HashMap
       ArrayList
+      LinkedList
       HashSet
+      PersistentQueue
       (class (List/of 1))
       (class (Set/of 1))
       (class (Map/of :a 1))
@@ -1437,6 +1490,15 @@
       ;; Throw inside nested map/set (scratch buffers acquired)
       (is (thrown? IllegalArgumentException (eb/serialize {:a 1 :b #{:x (atom 1)}})))
       (is (Arrays/equals ref-bytes (eb/serialize ref-val)))
+      ;; Throw while serializing a map key across >= 2-entry IKV, Java, and fallback IPersistentMap paths
+      (let [bad-pmap (reify IPersistentMap
+                       (count [_] 2)
+                       (seq [_] (seq {(atom 1) :a :b 2})))]
+        (are [m] (and (try (eb/serialize m) false (catch IllegalArgumentException _ true))
+                      (Arrays/equals ref-bytes (eb/serialize ref-val)))
+          {(atom 1) :a :b 2}
+          (doto (HashMap.) (.put (atom 1) :a) (.put :b 2))
+          bad-pmap))
       ;; Throw on cycle (StackOverflowError unwinds active frames cleanly)
       (let [cyclic-map (doto (HashMap.) (.put :a 1))]
         (.put cyclic-map :self cyclic-map)
@@ -1463,6 +1525,8 @@
       (promise)
       (Optional/of 1)
       (Optional/empty)
+      (ArrayDeque. [1 2])
+      (PriorityQueue. [1 2])
       (URL. "https://example.com")
       (Var/create 42)
       inc)))
