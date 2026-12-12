@@ -594,6 +594,8 @@
       LocalDate
       ZoneId
       ZoneOffset
+      java.time.temporal.TemporalAdjuster
+      java.time.chrono.ChronoPeriod
       String
       Long
       Number
@@ -622,6 +624,34 @@
       ArrayList
       HashSet
       AbstractMap$SimpleEntry))
+
+  (testing "custom encoders on ancestor interfaces never hijack built-in concrete types"
+    (let [extra-ifaces (keep (fn [cn]
+                               (try (Class/forName cn) (catch ClassNotFoundException _ nil)))
+                             ["java.lang.constant.Constable" "java.lang.constant.ConstantDesc"])
+          encoders (into {java.lang.reflect.Type (constantly :hijacked-type)
+                          Callable (constantly :hijacked-callable)
+                          Runnable (constantly :hijacked-runnable)}
+                         (map (fn [c] [c (constantly :hijacked-const)]))
+                         extra-ifaces)
+          opts (eb/options {:encoders encoders})]
+      (are [v] (Arrays/equals ^bytes (eb/serialize v) ^bytes (eb/serialize v opts))
+        true
+        (byte 1)
+        (short 1)
+        (int 1)
+        1
+        (float 1.0)
+        1.0
+        \a
+        "hello"
+        :kw
+        'sym
+        String
+        #'clojure.core/inc
+        DayOfWeek/MONDAY
+        (Instant/ofEpochSecond 123))
+      (is (all-equal? [1 (byte 1) (short 1) (int 1) 1.0 (float 1.0)] opts))))
 
   (testing "invalid options, encoder configs, and cyclic/self-returning encoders fail clearly"
     (is (identical? (eb/options nil) (eb/options {})))

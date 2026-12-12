@@ -49,9 +49,11 @@ import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.chrono.ChronoLocalDate;
 import java.time.chrono.ChronoLocalDateTime;
+import java.time.chrono.ChronoPeriod;
 import java.time.chrono.ChronoZonedDateTime;
 import java.time.temporal.Temporal;
 import java.time.temporal.TemporalAccessor;
+import java.time.temporal.TemporalAdjuster;
 import java.time.temporal.TemporalAmount;
 import java.util.ArrayDeque;
 import java.util.Collection;
@@ -126,9 +128,11 @@ public final class SerializerOptions {
             MonthDay.class,
             Temporal.class,
             TemporalAccessor.class,
+            TemporalAdjuster.class,
             TemporalAmount.class,
             ChronoLocalDate.class,
             ChronoLocalDateTime.class,
+            ChronoPeriod.class,
             ChronoZonedDateTime.class,
             // Standard collection interfaces
             Map.class,
@@ -300,18 +304,15 @@ public final class SerializerOptions {
 
     /**
      * Deterministic resolution:
-     * 0. Arrays, IMeta, Date, ZoneId, and Enum always use built-in dispatch
+     * 0. Built-in / disallowed concrete types (arrays, IMeta, built-in scalars/values,
+     *    dates, java.time, Enum, standard JDK/Clojure collections) always use built-in dispatch
      * 1. Exact class match in custom encoders
      * 2. Closest superclass match in custom encoders
      * 3. Closest interface match (BFS from class & superclasses' interfaces)
      * 4. Built-in type kind
      */
     static ResolvedHandler resolve(Class<?> cls, Map<Class<?>, IFn> encoders) {
-        if (cls.isArray()
-                || IMeta.class.isAssignableFrom(cls)
-                || Date.class.isAssignableFrom(cls)
-                || ZoneId.class.isAssignableFrom(cls)
-                || Enum.class.isAssignableFrom(cls)) {
+        if (isDisallowedEncoderKey(cls)) {
             return forBuiltin(CanonicalSerializer.BUILTIN_KIND.get(cls));
         }
 
