@@ -51,10 +51,11 @@ Unlike general-purpose serializers such as Nippy, Equibytes canonicalizes values
 ## Development Commands
 
 ```sh
-clojure -T:build javac  # Compile Java sources into target/classes
-clojure -T:build test   # Compile Java sources and run tests
-clojure -X:test         # Run tests (expects compiled target/classes)
-clojure -T:build ci     # Run tests and build the JAR
+clojure -T:build javac     # Compile Java sources into target/classes
+clojure -T:build test      # Compile Java sources and run tests
+clojure -T:build coverage  # Run tests with JaCoCo Java coverage (HTML/XML/CSV in target/coverage)
+clojure -X:test            # Run tests (expects compiled target/classes)
+clojure -T:build ci        # Run tests and build the JAR
 ```
 
 ## Testing Guidelines

@@ -32,10 +32,6 @@ final class ByteBuf {
     private byte[] stringCheckScratch;
     private char[] stringCharScratch;
 
-    ByteBuf() {
-        this(128);
-    }
-
     ByteBuf(int initialCapacity) {
         this.data = new byte[initialCapacity];
         this.pos = 0;
@@ -79,10 +75,6 @@ final class ByteBuf {
         if (this.data.length > maxRetained) {
             this.data = new byte[512];
         }
-    }
-
-    boolean isStreaming() {
-        return streaming;
     }
 
     void reset() {

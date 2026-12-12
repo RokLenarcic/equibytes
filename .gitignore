@@ -1,5 +1,6 @@
 /.cpcache/
 /.idea/
+/*.iml
 /.nrepl-port
 /.lsp/.cache/
 /.clj-kondo/.cache/

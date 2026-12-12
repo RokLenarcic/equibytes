@@ -66,10 +66,11 @@ The public namespace is `equibytes.core`, Java sources live under `java/equibyte
 and tests live under `test/equibytes/`.
 
 ```sh
-clojure -T:build javac  # Compile Java sources into target/classes
-clojure -T:build test   # Compile Java sources and run tests
-clojure -X:test         # Run tests (expects compiled target/classes)
-clojure -T:build ci     # Run tests and build equibytes-0.1.<commit-count>.jar
+clojure -T:build javac     # Compile Java sources into target/classes
+clojure -T:build test      # Compile Java sources and run tests
+clojure -T:build coverage  # Run tests with JaCoCo Java coverage (HTML/XML/CSV in target/coverage)
+clojure -X:test            # Run tests (expects compiled target/classes)
+clojure -T:build ci        # Run tests and build equibytes-0.1.<commit-count>.jar
 ```
 
 The build version is derived from the number of commits reachable from `HEAD`,

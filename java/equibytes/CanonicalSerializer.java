@@ -3,6 +3,8 @@ package equibytes;
 import clojure.lang.AFn;
 import clojure.lang.BigInt;
 import clojure.lang.Cycle;
+import clojure.lang.IChunk;
+import clojure.lang.IChunkedSeq;
 import clojure.lang.IKVReduce;
 import clojure.lang.IMeta;
 import clojure.lang.IObj;
@@ -60,64 +62,60 @@ public final class CanonicalSerializer {
 
     static final int KIND_UNSUPPORTED = 0;
     static final int KIND_CUSTOM = 1;
-    static final int KIND_STRING = 2;
-    static final int KIND_KEYWORD = 3;
-    static final int KIND_LONG_NUM = 4;
-    static final int KIND_BOOLEAN = 5;
-    static final int KIND_DOUBLE = 6;
-    static final int KIND_FLOAT = 7;
-    static final int KIND_SYMBOL = 8;
-    static final int KIND_CHAR = 9;
-    static final int KIND_BIGINT = 10;
-    static final int KIND_BIGINTEGER = 11;
-    static final int KIND_BIGDECIMAL = 12;
-    static final int KIND_RATIO = 13;
-    static final int KIND_RECORD_MAP = 14;
-    static final int KIND_RECORD_IPERSISTENT = 15;
-    static final int KIND_IKV_MAP = 16;
-    static final int KIND_JAVA_MAP = 17;
-    static final int KIND_IPERSISTENT_MAP = 18;
-    static final int KIND_JAVA_SET = 19;
-    static final int KIND_IPERSISTENT_SET = 20;
-    static final int KIND_RANDOM_ACCESS_LIST = 21;
-    static final int KIND_ITERABLE_SEQ = 22;
-    static final int KIND_RT_SEQ = 23;
-    static final int KIND_REPEAT_SEQ = 24;
-    static final int KIND_INFINITE_SEQ = 25;
-    static final int KIND_MAP_ENTRY = 26;
-    static final int KIND_UUID = 27;
-    static final int KIND_UTIL_DATE = 28;
-    static final int KIND_SQL_TIMESTAMP = 29;
-    static final int KIND_INSTANT = 30;
-    static final int KIND_LOCAL_DATE = 31;
-    static final int KIND_LOCAL_TIME = 32;
-    static final int KIND_LOCAL_DATE_TIME = 33;
-    static final int KIND_OFFSET_DATE_TIME = 34;
-    static final int KIND_OFFSET_TIME = 35;
-    static final int KIND_ZONED_DATE_TIME = 36;
-    static final int KIND_ZONE_ID = 37;
-    static final int KIND_DURATION = 38;
-    static final int KIND_PERIOD = 39;
-    static final int KIND_YEAR = 40;
-    static final int KIND_YEAR_MONTH = 41;
-    static final int KIND_MONTH_DAY = 42;
-    static final int KIND_ENUM = 43;
-    static final int KIND_PATTERN = 44;
-    static final int KIND_URI = 45;
-    static final int KIND_CLASS = 46;
-    static final int KIND_VAR = 47;
-    static final int KIND_TAGGED_LITERAL = 48;
-    static final int KIND_READER_CONDITIONAL = 49;
-    static final int KIND_BYTE_ARRAY = 50;
-    static final int KIND_BOOLEAN_ARRAY = 51;
-    static final int KIND_SHORT_ARRAY = 52;
-    static final int KIND_CHAR_ARRAY = 53;
-    static final int KIND_INT_ARRAY = 54;
-    static final int KIND_LONG_ARRAY = 55;
-    static final int KIND_FLOAT_ARRAY = 56;
-    static final int KIND_DOUBLE_ARRAY = 57;
-    static final int KIND_OBJECT_ARRAY = 58;
-    static final int KIND_COUNT = 59;
+    static final int KIND_LONG_NUM = 2;
+    static final int KIND_FLOAT = 3;
+    static final int KIND_SYMBOL = 4;
+    static final int KIND_CHAR = 5;
+    static final int KIND_BIGINT = 6;
+    static final int KIND_BIGINTEGER = 7;
+    static final int KIND_BIGDECIMAL = 8;
+    static final int KIND_RATIO = 9;
+    static final int KIND_RECORD_MAP = 10;
+    static final int KIND_RECORD_IPERSISTENT = 11;
+    static final int KIND_IKV_MAP = 12;
+    static final int KIND_JAVA_MAP = 13;
+    static final int KIND_IPERSISTENT_MAP = 14;
+    static final int KIND_JAVA_SET = 15;
+    static final int KIND_IPERSISTENT_SET = 16;
+    static final int KIND_RANDOM_ACCESS_LIST = 17;
+    static final int KIND_ITERABLE_SEQ = 18;
+    static final int KIND_RT_SEQ = 19;
+    static final int KIND_REPEAT_SEQ = 20;
+    static final int KIND_INFINITE_SEQ = 21;
+    static final int KIND_MAP_ENTRY = 22;
+    static final int KIND_UUID = 23;
+    static final int KIND_UTIL_DATE = 24;
+    static final int KIND_SQL_TIMESTAMP = 25;
+    static final int KIND_INSTANT = 26;
+    static final int KIND_LOCAL_DATE = 27;
+    static final int KIND_LOCAL_TIME = 28;
+    static final int KIND_LOCAL_DATE_TIME = 29;
+    static final int KIND_OFFSET_DATE_TIME = 30;
+    static final int KIND_OFFSET_TIME = 31;
+    static final int KIND_ZONED_DATE_TIME = 32;
+    static final int KIND_ZONE_ID = 33;
+    static final int KIND_DURATION = 34;
+    static final int KIND_PERIOD = 35;
+    static final int KIND_YEAR = 36;
+    static final int KIND_YEAR_MONTH = 37;
+    static final int KIND_MONTH_DAY = 38;
+    static final int KIND_ENUM = 39;
+    static final int KIND_PATTERN = 40;
+    static final int KIND_URI = 41;
+    static final int KIND_CLASS = 42;
+    static final int KIND_VAR = 43;
+    static final int KIND_TAGGED_LITERAL = 44;
+    static final int KIND_READER_CONDITIONAL = 45;
+    static final int KIND_BYTE_ARRAY = 46;
+    static final int KIND_BOOLEAN_ARRAY = 47;
+    static final int KIND_SHORT_ARRAY = 48;
+    static final int KIND_CHAR_ARRAY = 49;
+    static final int KIND_INT_ARRAY = 50;
+    static final int KIND_LONG_ARRAY = 51;
+    static final int KIND_FLOAT_ARRAY = 52;
+    static final int KIND_DOUBLE_ARRAY = 53;
+    static final int KIND_OBJECT_ARRAY = 54;
+    static final int KIND_COUNT = 55;
 
     private static final int MAX_NESTING_DEPTH = 1024;
     private static final int MAX_RETAINED_ROOT = 65_536;
@@ -163,11 +161,9 @@ public final class CanonicalSerializer {
             return KIND_OBJECT_ARRAY;
         }
 
-        if (cls == String.class) return KIND_STRING;
-        if (cls == Keyword.class) return KIND_KEYWORD;
-        if (cls == Long.class || cls == Integer.class || cls == Short.class || cls == Byte.class) return KIND_LONG_NUM;
-        if (cls == Boolean.class) return KIND_BOOLEAN;
-        if (cls == Double.class) return KIND_DOUBLE;
+        // String, Keyword, Long, Double, Boolean, and Integer are final and handled
+        // directly in writeValue's exact-class fast path before reaching BUILTIN_KIND.
+        if (cls == Short.class || cls == Byte.class) return KIND_LONG_NUM;
         if (cls == Float.class) return KIND_FLOAT;
         if (cls == Symbol.class) return KIND_SYMBOL;
         if (cls == Character.class) return KIND_CHAR;
@@ -223,6 +219,9 @@ public final class CanonicalSerializer {
             if (RandomAccess.class.isAssignableFrom(cls) && List.class.isAssignableFrom(cls)) {
                 return KIND_RANDOM_ACCESS_LIST;
             }
+            if (ISeq.class.isAssignableFrom(cls)) {
+                return KIND_RT_SEQ;
+            }
             if (Iterable.class.isAssignableFrom(cls)) {
                 return KIND_ITERABLE_SEQ;
             }
@@ -265,19 +264,7 @@ public final class CanonicalSerializer {
         ser.includeMeta = false;
         ser.ephemeralCache = null;
         ser.nestingDepth = 0;
-        if (ser.depth != 0) {
-            int active = ser.depth;
-            ser.depth = 0;
-            SortFrame[] frames = ser.sortFrames;
-            if (frames != null) {
-                for (int i = 0; i < active; i++) {
-                    SortFrame f = frames[i];
-                    if (f != null) {
-                        f.resetAndTrim();
-                    }
-                }
-            }
-        }
+        ser.depth = 0;
         ser.rootBuf.detachAndTrim(MAX_RETAINED_ROOT);
         if (PARKED.get() == null) {
             PARKED.set(ser);
@@ -458,25 +445,8 @@ public final class CanonicalSerializer {
 
     private void dispatchBuiltin(int kind, Object x, ByteBuf dest) {
         switch (kind) {
-            case KIND_STRING:
-                dest.writeByte(WireTags.TAG_STRING);
-                dest.writeString((String) x);
-                return;
-            case KIND_KEYWORD: {
-                Keyword kw = (Keyword) x;
-                dest.writeByte(WireTags.TAG_KEYWORD);
-                dest.writeNullableString(kw.getNamespace());
-                dest.writeString(kw.getName());
-                return;
-            }
             case KIND_LONG_NUM:
                 NumberEncoder.writeInteger(dest, ((Number) x).longValue());
-                return;
-            case KIND_BOOLEAN:
-                dest.writeByte(((Boolean) x) ? WireTags.TAG_TRUE : WireTags.TAG_FALSE);
-                return;
-            case KIND_DOUBLE:
-                NumberEncoder.writeDouble(dest, (Double) x);
                 return;
             case KIND_FLOAT:
                 NumberEncoder.writeDouble(dest, ((Float) x).doubleValue());
@@ -580,8 +550,31 @@ public final class CanonicalSerializer {
             case KIND_RT_SEQ:
                 enterDepth();
                 dest.writeByte(WireTags.TAG_SEQ);
-                for (ISeq s = RT.seq(x); s != null; s = s.next()) {
-                    writeValue(s.first(), dest);
+                for (ISeq s = RT.seq(x); s != null; ) {
+                    Class<?> sc = s.getClass();
+                    if (sc == Cycle.class || sc == Iterate.class) {
+                        throw new IllegalArgumentException(
+                                "Cannot canonically serialize infinite sequence: " + sc.getName());
+                    }
+                    if (sc == Repeat.class) {
+                        ISeq next = s.next();
+                        if (next == s) {
+                            throw new IllegalArgumentException(
+                                    "Cannot canonically serialize infinite sequence: " + sc.getName());
+                        }
+                        writeValue(s.first(), dest);
+                        s = next;
+                    } else if (s instanceof IChunkedSeq) {
+                        IChunkedSeq cs = (IChunkedSeq) s;
+                        IChunk chunk = cs.chunkedFirst();
+                        for (int i = 0, n = chunk.count(); i < n; i++) {
+                            writeValue(chunk.nth(i), dest);
+                        }
+                        s = cs.chunkedNext();
+                    } else {
+                        writeValue(s.first(), dest);
+                        s = s.next();
+                    }
                 }
                 dest.writeByte(WireTags.END_MARKER);
                 nestingDepth--;
