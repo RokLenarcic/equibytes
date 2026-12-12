@@ -18,6 +18,8 @@
            [java.util.concurrent Callable Executors TimeUnit]
            [java.util.regex Pattern]))
 
+(defrecord RecEmpty [])
+(defrecord RecSingle [a])
 (defrecord RecA [a b])
 (defrecord RecB [a b])
 
@@ -404,7 +406,7 @@
              (into (sorted-map-by cmp) pairs)
              (reduce (fn [^TreeMap m [k v]] (.put m k v) m) (TreeMap. cmp) (reverse pairs))]))))
 
-  (testing "deeply nested unordered collections (> 4 nesting depths)"
+  (testing "deeply nested unordered collections (> 8 nesting depths, exercising SortFrame growth and trim)"
     (let [m1 {:a #{{:b1 {1 #{{:c {:d 1 :e 2}} {:c {:d 3 :e 4}}}
                          2 {:z 9 :y 8}}}
                    {:b2 {2 {:y 8 :z 9}
@@ -414,19 +416,31 @@
               :a #{{:b2 {1 #{{:c {:e 2 :d 1}} {:c {:e 4 :d 3}}}
                          2 {:z 9 :y 8}}}
                    {:b1 {2 {:y 8 :z 9}
-                         1 #{{:c {:e 4 :d 3}} {:c {:d 1 :e 2}}}}}}}]
+                         1 #{{:c {:e 4 :d 3}} {:c {:d 1 :e 2}}}}}}}
+          nest (fn [flip?]
+                 (reduce (fn [acc i]
+                           (if flip?
+                             (array-map :v acc :k i)
+                             (array-map :k i :v acc)))
+                         {:leaf 1 :end 2}
+                         (range 12)))]
       (is (= m1 m2))
-      (is (bytes= m1 m2)))))
+      (is (bytes= m1 m2))
+      (is (bytes= (nest false) (nest true))))))
 
 (deftest records-test
   (testing "equal records serialize identically regardless of extra-key order"
     (are [group] (all-equal? group)
+      [(->RecEmpty) (map->RecEmpty {})]
+      [(assoc (->RecEmpty) :a 1) (map->RecEmpty {:a 1.0})]
+      [(->RecSingle 1) (map->RecSingle {:a 1.0})]
+      [(assoc (->RecSingle 1) :b 2 :c 3) (assoc (->RecSingle 1) :c 3 :b 2)]
       [(->RecA 1 2) (map->RecA {:b 2 :a 1}) (->RecA 1.0 2N)]
       [(assoc (->RecA 1 2) :c 3 :d 4) (assoc (->RecA 1 2) :d 4 :c 3)]
       [(->RecA nil nil) (map->RecA {:a nil :b nil})]))
 
   (testing "records are distinct from plain maps and other record classes"
-    (is (all-distinct? [(->RecA 1 2) (->RecB 1 2) {:a 1 :b 2}]))))
+    (is (all-distinct? [(->RecEmpty) {} (->RecSingle 1) {:a 1} (->RecA 1 2) (->RecB 1 2) {:a 1 :b 2}]))))
 
 (deftest uuid-and-date-time-test
   (testing "UUIDs serialize canonically"
@@ -921,6 +935,8 @@
                       IPersistentMap
                       (count [_] 2)
                       (seq [_] (seq {:a 1 :b 2})))
+          rec-jmap (proxy [java.util.AbstractMap IRecord] []
+                     (entrySet [] #{(Map/entry :a 1) (Map/entry :b 2)}))
           ;; Under-reporting count/size collections exercise SortFrame slice/val array growth
           under-entries (mapv (fn [i] [i (* 2 i)]) (range 25))
           under-pmap (reify IPersistentMap
@@ -956,8 +972,9 @@
         under-pset (set (range 25))
         under-jset (set (range 25))
         custom-seq [1 2 3])
-      ;; Non-java.util.Map IRecord stays distinct from plain map
+      ;; Non-defrecord IRecord implementations stay distinct from plain maps
       (is (not (bytes= rec-pmap1 {:a 1 :b 2})))
+      (is (not (bytes= rec-jmap {:a 1 :b 2})))
       ;; Oversized map/set (> 4096 entries and > 64 KiB element) exercises SortFrame trimming
       (let [big-map (into {} (map (fn [i] [i i]) (range 4200)))
             big-set (into #{(apply str (repeat 70000 "x"))} (range 4200))]

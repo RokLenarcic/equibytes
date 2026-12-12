@@ -347,8 +347,7 @@ final class ByteBuf {
             int headerPos = pos;
             writeVarLong(latin1Header);
             int payloadPos = pos;
-            s.getBytes(0, charLen, data, payloadPos);
-            if (s.equals(new String(data, 0, payloadPos, charLen))) {
+            if (copyLatin1Verified(s, charLen, payloadPos)) {
                 pos = payloadPos + charLen;
                 return;
             }
@@ -357,6 +356,23 @@ final class ByteBuf {
 
         writeVarLong(utf16Header);
         writeUtf16BE(s, charLen);
+    }
+
+    @SuppressWarnings("deprecation")
+    private boolean copyLatin1Verified(String s, int charLen, int payloadPos) {
+        if (charLen <= STRING_CHUNK_CHARS) {
+            s.getBytes(0, charLen, data, payloadPos);
+            return s.equals(new String(data, 0, payloadPos, charLen));
+        }
+        for (int i = 0; i < charLen; i += STRING_CHUNK_CHARS) {
+            int end = Math.min(charLen, i + STRING_CHUNK_CHARS);
+            int chunk = end - i;
+            s.getBytes(i, end, data, payloadPos + i);
+            if (!s.regionMatches(i, new String(data, 0, payloadPos + i, chunk), 0, chunk)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     @SuppressWarnings("deprecation")

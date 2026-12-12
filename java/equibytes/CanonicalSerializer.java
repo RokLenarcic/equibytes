@@ -116,6 +116,7 @@ public final class CanonicalSerializer {
     private static final int MAX_RETAINED_ROOT = 65_536;
     private static final int MAX_RETAINED_SCRATCH = 65_536;
     private static final int MAX_RETAINED_SLOTS = 4096;
+    private static final int MAX_RETAINED_FRAMES = 8;
     private static final ThreadLocal<CanonicalSerializer> PARKED = new ThreadLocal<>();
 
     private static final ClassValue<byte[]> RECORD_HEADER = new ClassValue<>() {
@@ -254,6 +255,9 @@ public final class CanonicalSerializer {
         ser.ephemeralCache = null;
         ser.nestingDepth = 0;
         ser.depth = 0;
+        if (ser.sortFrames != null && ser.sortFrames.length > MAX_RETAINED_FRAMES) {
+            ser.sortFrames = Arrays.copyOf(ser.sortFrames, MAX_RETAINED_FRAMES);
+        }
         ser.rootBuf.detachAndTrim(MAX_RETAINED_ROOT);
         if (PARKED.get() == null) {
             PARKED.set(ser);
@@ -467,7 +471,12 @@ public final class CanonicalSerializer {
                 enterDepth();
                 byte[] header = RECORD_HEADER.get(x.getClass());
                 dest.writeBytes(header, 0, header.length);
-                writeJavaMapEntries((Map<?, ?>) x, dest);
+                Map<?, ?> m = (Map<?, ?>) x;
+                int size = m.size();
+                if (size > 0) {
+                    Iterable<?> entries = (m instanceof IPersistentMap) ? (Iterable<?>) m : m.entrySet();
+                    writeMapEntryIterable(size, entries, dest);
+                }
                 dest.writeByte(WireTags.END_MARKER);
                 nestingDepth--;
                 return;
@@ -775,10 +784,14 @@ public final class CanonicalSerializer {
         if (size == 0) {
             return;
         }
+        writeMapEntryIterable(size, map.entrySet(), dest);
+    }
+
+    private void writeMapEntryIterable(int size, Iterable<?> entries, ByteBuf dest) {
         if (size == 1) {
-            Iterator<? extends Map.Entry<?, ?>> it = map.entrySet().iterator();
+            Iterator<?> it = entries.iterator();
             if (it.hasNext()) {
-                Map.Entry<?, ?> e = it.next();
+                Map.Entry<?, ?> e = (Map.Entry<?, ?>) it.next();
                 writeValue(e.getKey(), dest);
                 writeValue(e.getValue(), dest);
             }
@@ -790,7 +803,8 @@ public final class CanonicalSerializer {
             long[] slices = frame.slices;
             Object[] vals = frame.vals;
             int count = 0;
-            for (Map.Entry<?, ?> e : map.entrySet()) {
+            for (Object obj : entries) {
+                Map.Entry<?, ?> e = (Map.Entry<?, ?>) obj;
                 int start = scratch.pos;
                 writeValue(e.getKey(), scratch);
                 int end = scratch.pos;
