@@ -6,6 +6,7 @@
            [java.io ByteArrayOutputStream IOException OutputStream Serializable]
            [java.math BigDecimal BigInteger]
            [java.net URI URL]
+           [java.nio ByteBuffer]
            [java.security MessageDigest]
            [java.sql Timestamp]
            [java.time DayOfWeek Duration Instant LocalDate LocalDateTime LocalTime
@@ -133,8 +134,14 @@
       [19.99 19.99M 1999/100]
       [1e-7 1e-7M 1/10000000]
       [1e-30 1e-30M (/ 1N (.pow BigInteger/TEN 30))]
-      [Double/MIN_VALUE (BigDecimal/valueOf Double/MIN_VALUE)]
-      [Double/MAX_VALUE (BigDecimal/valueOf Double/MAX_VALUE)]
+      [Double/MIN_VALUE 4.9E-324M]
+      [(Double/longBitsToDouble 2) 9.9E-324M]
+      [(Double/longBitsToDouble 3) 1.5E-323M]
+      [Double/MIN_NORMAL 2.2250738585072014E-308M]
+      [Double/MAX_VALUE 1.7976931348623157E+308M]
+      [1e23 1E23M]
+      [36028797018963968.0 3.602879701896397E16M]
+      [-2.109808898695963E16 -2.109808898695963E16M]
 
       ;; Large-unscaled BigDecimal (positive & negative, even & odd branches)
       [123456789012345678901234567890.5M (+ 123456789012345678901234567890N 1/2)]
@@ -152,7 +159,7 @@
            (float 0.1) (double 0.1) (+ 0.1 0.2) 0.3M 1 127 128
            9007199254740992 9007199254740993 Long/MAX_VALUE ##Inf ##NaN])))
 
-  (testing "Schubfach double canonicalization matches BigDecimal/valueOf across boundaries and random IEEE-754 doubles"
+  (testing "Schubfach double canonicalization across boundaries and random IEEE-754 doubles"
     (let [rng (Random. 2026)
           boundaries (concat
                        [0.1 0.2 0.3 (+ 0.1 0.2) 0.5 -0.5 0.25 0.125 0.0625 19.99 1e23
@@ -182,10 +189,16 @@
                                  (conj! acc d)
                                  acc)))
                       (persistent! acc)))
-          mismatches (filterv (fn [^double d]
-                                (not (bytes= d (BigDecimal/valueOf d))))
-                              (concat boundaries randoms))]
-      (is (empty? mismatches) (str "First mismatches: " (take 5 mismatches))))))
+          samples (distinct (concat boundaries randoms))
+          seen (HashSet. (count samples))]
+      (is (every? #(.add seen (ByteBuffer/wrap (eb/serialize %))) samples)
+          "Distinct finite doubles must serialize to distinct byte sequences")
+      ;; OpenJDK adopted Schubfach (JDK-4511638) in JDK 19; cross-check against BigDecimal/valueOf on JDK 19+
+      (when (>= (.feature (Runtime/version)) 19)
+        (let [mismatches (filterv (fn [^double d]
+                                    (not (bytes= d (BigDecimal/valueOf d))))
+                                  samples)]
+          (is (empty? mismatches) (str "First mismatches: " (take 5 mismatches))))))))
 
 (deftest sequential-collections-test
   (testing "equal sequential collections serialize identically"
@@ -196,6 +209,12 @@
        '(1 2 3)
        (range 1 4)
        (lazy-seq [1 2 3])
+       (cons 1 [2 3])
+       (concat [1] [2 3])
+       (map inc [0 1 2])
+       (take 3 (iterate inc 1))
+       (vector-of :long 1 2 3)
+       (seq (int-array [1 2 3]))
        (into PersistentQueue/EMPTY [1 2 3])
        (ArrayList. [1 2 3])
        (LinkedList. [1 2 3])
@@ -210,7 +229,8 @@
        (first (doto (HashMap.) (.put :a 1)))
        (->CustomEntry :a 1)]
       [(seq {:a 1}) (seq (doto (HashMap.) (.put :a 1))) [[:a 1]]]
-      [(repeat 3 :x) [:x :x :x] '(:x :x :x)]
+      [(repeat 3 :x) (take 3 (repeat :x)) [:x :x :x] '(:x :x :x)]
+      [(take 3 (cycle [1 2])) [1 2 1]]
       [(cycle []) [] '()]
       [(seq "abc") [\a \b \c] '(\a \b \c)])))
 
@@ -784,7 +804,7 @@
         custom-pset #{:a :b}
         custom-seq [1 2 3])))
 
-  (testing "cyclic structures, infinite seqs, invalid Ratio/BigDecimal, and bare markers throw IllegalArgumentException"
+  (testing "cyclic structures, invalid Ratio/BigDecimal, and bare markers throw IllegalArgumentException"
     (let [cyclic-list (ArrayList.)
           cyclic-arr (object-array 1)
           bare-record (reify IRecord)
@@ -796,16 +816,11 @@
         cyclic-arr
         bare-record
         bare-sequential
-        (cycle [1 2])
-        (iterate inc 0)
-        (repeat :x)
         (Ratio. BigInteger/ONE BigInteger/ZERO)
         (Ratio. BigInteger/ZERO BigInteger/ZERO)
         (BigDecimal. BigInteger/ONE Integer/MIN_VALUE)
         (BigDecimal. BigInteger/TEN Integer/MIN_VALUE)
-        (BigDecimal. (.shiftLeft BigInteger/ONE 100) Integer/MIN_VALUE))
-      (is (thrown? IllegalArgumentException
-            (eb/write-to (ByteArrayOutputStream.) (repeat :x)))))))
+        (BigDecimal. (.shiftLeft BigInteger/ONE 100) Integer/MIN_VALUE)))))
 
 (deftest golden-wire-format-test
   (let [hex (fn [^bytes bs]

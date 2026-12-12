@@ -2,7 +2,6 @@ package equibytes;
 
 import clojure.lang.AFn;
 import clojure.lang.BigInt;
-import clojure.lang.Cycle;
 import clojure.lang.IKVReduce;
 import clojure.lang.IMeta;
 import clojure.lang.IObj;
@@ -10,12 +9,10 @@ import clojure.lang.IPersistentMap;
 import clojure.lang.IPersistentSet;
 import clojure.lang.IRecord;
 import clojure.lang.ISeq;
-import clojure.lang.Iterate;
 import clojure.lang.Keyword;
 import clojure.lang.RT;
 import clojure.lang.Ratio;
 import clojure.lang.ReaderConditional;
-import clojure.lang.Repeat;
 import clojure.lang.Seqable;
 import clojure.lang.Sequential;
 import clojure.lang.Symbol;
@@ -82,42 +79,40 @@ public final class CanonicalSerializer {
     static final int KIND_RANDOM_ACCESS_LIST = 21;
     static final int KIND_ITERABLE_SEQ = 22;
     static final int KIND_RT_SEQ = 23;
-    static final int KIND_REPEAT_SEQ = 24;
-    static final int KIND_INFINITE_SEQ = 25;
-    static final int KIND_MAP_ENTRY = 26;
-    static final int KIND_UUID = 27;
-    static final int KIND_UTIL_DATE = 28;
-    static final int KIND_SQL_TIMESTAMP = 29;
-    static final int KIND_INSTANT = 30;
-    static final int KIND_LOCAL_DATE = 31;
-    static final int KIND_LOCAL_TIME = 32;
-    static final int KIND_LOCAL_DATE_TIME = 33;
-    static final int KIND_OFFSET_DATE_TIME = 34;
-    static final int KIND_OFFSET_TIME = 35;
-    static final int KIND_ZONED_DATE_TIME = 36;
-    static final int KIND_ZONE_ID = 37;
-    static final int KIND_DURATION = 38;
-    static final int KIND_PERIOD = 39;
-    static final int KIND_YEAR = 40;
-    static final int KIND_YEAR_MONTH = 41;
-    static final int KIND_MONTH_DAY = 42;
-    static final int KIND_ENUM = 43;
-    static final int KIND_PATTERN = 44;
-    static final int KIND_URI = 45;
-    static final int KIND_CLASS = 46;
-    static final int KIND_VAR = 47;
-    static final int KIND_TAGGED_LITERAL = 48;
-    static final int KIND_READER_CONDITIONAL = 49;
-    static final int KIND_BYTE_ARRAY = 50;
-    static final int KIND_BOOLEAN_ARRAY = 51;
-    static final int KIND_SHORT_ARRAY = 52;
-    static final int KIND_CHAR_ARRAY = 53;
-    static final int KIND_INT_ARRAY = 54;
-    static final int KIND_LONG_ARRAY = 55;
-    static final int KIND_FLOAT_ARRAY = 56;
-    static final int KIND_DOUBLE_ARRAY = 57;
-    static final int KIND_OBJECT_ARRAY = 58;
-    static final int KIND_COUNT = 59;
+    static final int KIND_MAP_ENTRY = 24;
+    static final int KIND_UUID = 25;
+    static final int KIND_UTIL_DATE = 26;
+    static final int KIND_SQL_TIMESTAMP = 27;
+    static final int KIND_INSTANT = 28;
+    static final int KIND_LOCAL_DATE = 29;
+    static final int KIND_LOCAL_TIME = 30;
+    static final int KIND_LOCAL_DATE_TIME = 31;
+    static final int KIND_OFFSET_DATE_TIME = 32;
+    static final int KIND_OFFSET_TIME = 33;
+    static final int KIND_ZONED_DATE_TIME = 34;
+    static final int KIND_ZONE_ID = 35;
+    static final int KIND_DURATION = 36;
+    static final int KIND_PERIOD = 37;
+    static final int KIND_YEAR = 38;
+    static final int KIND_YEAR_MONTH = 39;
+    static final int KIND_MONTH_DAY = 40;
+    static final int KIND_ENUM = 41;
+    static final int KIND_PATTERN = 42;
+    static final int KIND_URI = 43;
+    static final int KIND_CLASS = 44;
+    static final int KIND_VAR = 45;
+    static final int KIND_TAGGED_LITERAL = 46;
+    static final int KIND_READER_CONDITIONAL = 47;
+    static final int KIND_BYTE_ARRAY = 48;
+    static final int KIND_BOOLEAN_ARRAY = 49;
+    static final int KIND_SHORT_ARRAY = 50;
+    static final int KIND_CHAR_ARRAY = 51;
+    static final int KIND_INT_ARRAY = 52;
+    static final int KIND_LONG_ARRAY = 53;
+    static final int KIND_FLOAT_ARRAY = 54;
+    static final int KIND_DOUBLE_ARRAY = 55;
+    static final int KIND_OBJECT_ARRAY = 56;
+    static final int KIND_COUNT = 57;
 
     private static final int MAX_NESTING_DEPTH = 1024;
     private static final int MAX_RETAINED_ROOT = 65_536;
@@ -143,7 +138,7 @@ public final class CanonicalSerializer {
         @Override
         protected Integer computeValue(Class<?> cls) {
             int kind = classifyBuiltin(cls);
-            if (kind != KIND_UNSUPPORTED && kind != KIND_INFINITE_SEQ && IObj.class.isAssignableFrom(cls)) {
+            if (kind != KIND_UNSUPPORTED && IObj.class.isAssignableFrom(cls)) {
                 kind |= BIT_IMETA;
             }
             return kind;
@@ -214,12 +209,6 @@ public final class CanonicalSerializer {
         if (Set.class.isAssignableFrom(cls)) return KIND_JAVA_SET;
         if (IPersistentSet.class.isAssignableFrom(cls)) return KIND_IPERSISTENT_SET;
         if (Sequential.class.isAssignableFrom(cls) || List.class.isAssignableFrom(cls)) {
-            if (cls == Cycle.class || cls == Iterate.class) {
-                return KIND_INFINITE_SEQ;
-            }
-            if (cls == Repeat.class) {
-                return KIND_REPEAT_SEQ;
-            }
             if (RandomAccess.class.isAssignableFrom(cls) && List.class.isAssignableFrom(cls)) {
                 return KIND_RANDOM_ACCESS_LIST;
             }
@@ -586,24 +575,6 @@ public final class CanonicalSerializer {
                 dest.writeByte(WireTags.END_MARKER);
                 nestingDepth--;
                 return;
-            case KIND_REPEAT_SEQ: {
-                Repeat r = (Repeat) x;
-                if (r.next() == r) {
-                    throw new IllegalArgumentException(
-                            "Cannot canonically serialize infinite sequence: " + r.getClass().getName());
-                }
-                enterDepth();
-                dest.writeByte(WireTags.TAG_SEQ);
-                for (ISeq s = r; s != null; s = s.next()) {
-                    writeValue(s.first(), dest);
-                }
-                dest.writeByte(WireTags.END_MARKER);
-                nestingDepth--;
-                return;
-            }
-            case KIND_INFINITE_SEQ:
-                throw new IllegalArgumentException(
-                        "Cannot canonically serialize infinite sequence: " + x.getClass().getName());
             case KIND_MAP_ENTRY: {
                 enterDepth();
                 Map.Entry<?, ?> e = (Map.Entry<?, ?>) x;
