@@ -462,7 +462,7 @@ public final class CanonicalSerializer {
                 NumberEncoder.writeBigInteger(dest, (BigInteger) x);
                 return;
             case KIND_BIGDECIMAL:
-                NumberEncoder.writeBigDecimal(dest, (BigDecimal) x);
+                NumberEncoder.writeBigDecimal(dest, (BigDecimal) x, options.maxBigDecimalScale);
                 return;
             case KIND_RATIO:
                 NumberEncoder.writeRatio(dest, (Ratio) x);

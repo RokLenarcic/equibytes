@@ -70,12 +70,15 @@ import java.util.regex.Pattern;
 /**
  * Immutable serialization configuration.
  *
- * Pre-compiled instances created via {@link #compile(boolean, Map)} back custom
+ * Pre-compiled instances created via {@link #compile(boolean, Map, int)} back custom
  * encoder inheritance lookup with a lock-free {@link ClassValue} cache.
  */
 public final class SerializerOptions {
-    public static final SerializerOptions DEFAULT = new SerializerOptions(false, null, false);
-    public static final SerializerOptions DEFAULT_WITH_META = new SerializerOptions(true, null, false);
+    public static final int DEFAULT_MAX_BIGDECIMAL_SCALE = 100_000;
+    public static final SerializerOptions DEFAULT =
+            new SerializerOptions(false, null, DEFAULT_MAX_BIGDECIMAL_SCALE, false);
+    public static final SerializerOptions DEFAULT_WITH_META =
+            new SerializerOptions(true, null, DEFAULT_MAX_BIGDECIMAL_SCALE, false);
 
     private static final ResolvedHandler[] BUILTIN_HANDLERS_NO_META =
             new ResolvedHandler[CanonicalSerializer.KIND_COUNT];
@@ -174,6 +177,7 @@ public final class SerializerOptions {
 
     final boolean includeMeta;
     final Map<Class<?>, IFn> encoders;
+    final int maxBigDecimalScale;
     final ClassValue<ResolvedHandler> classCache;
 
     static final class ResolvedHandler {
@@ -205,9 +209,11 @@ public final class SerializerOptions {
         }
     }
 
-    private SerializerOptions(boolean includeMeta, Map<Class<?>, IFn> encoders, boolean persistentCache) {
+    private SerializerOptions(
+            boolean includeMeta, Map<Class<?>, IFn> encoders, int maxBigDecimalScale, boolean persistentCache) {
         this.includeMeta = includeMeta;
         this.encoders = encoders;
+        this.maxBigDecimalScale = maxBigDecimalScale;
         this.classCache = (encoders != null && persistentCache) ? new CustomClassValue(encoders) : null;
     }
 
@@ -215,24 +221,33 @@ public final class SerializerOptions {
      * Compiles a reusable options instance with a persistent {@link ClassValue} cache
      * for custom encoder dispatch.
      */
-    public static SerializerOptions compile(boolean includeMeta, Map<?, ?> rawEncoders) {
+    public static SerializerOptions compile(boolean includeMeta, Map<?, ?> rawEncoders, int maxBigDecimalScale) {
+        validateMaxBigDecimalScale(maxBigDecimalScale);
         Map<Class<?>, IFn> validated = validateEncoders(rawEncoders);
-        if (validated == null) {
+        if (validated == null && maxBigDecimalScale == DEFAULT_MAX_BIGDECIMAL_SCALE) {
             return includeMeta ? DEFAULT_WITH_META : DEFAULT;
         }
-        return new SerializerOptions(includeMeta, validated, true);
+        return new SerializerOptions(includeMeta, validated, maxBigDecimalScale, true);
     }
 
     /**
      * Builds an ephemeral options instance for a single ad-hoc call without creating
      * a {@link ClassValue}.
      */
-    public static SerializerOptions ephemeral(boolean includeMeta, Map<?, ?> rawEncoders) {
+    public static SerializerOptions ephemeral(boolean includeMeta, Map<?, ?> rawEncoders, int maxBigDecimalScale) {
+        validateMaxBigDecimalScale(maxBigDecimalScale);
         Map<Class<?>, IFn> validated = validateEncoders(rawEncoders);
-        if (validated == null) {
+        if (validated == null && maxBigDecimalScale == DEFAULT_MAX_BIGDECIMAL_SCALE) {
             return includeMeta ? DEFAULT_WITH_META : DEFAULT;
         }
-        return new SerializerOptions(includeMeta, validated, false);
+        return new SerializerOptions(includeMeta, validated, maxBigDecimalScale, false);
+    }
+
+    private static void validateMaxBigDecimalScale(int maxBigDecimalScale) {
+        if (maxBigDecimalScale < 0) {
+            throw new IllegalArgumentException(
+                    "maxBigDecimalScale must be non-negative, got: " + maxBigDecimalScale);
+        }
     }
 
     private static boolean isDisallowedEncoderKey(Class<?> cls) {

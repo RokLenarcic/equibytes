@@ -8,6 +8,8 @@ import java.math.BigInteger;
 
 final class NumberEncoder {
     private static final BigInteger FIVE = BigInteger.valueOf(5);
+    /** Max |scale| where 10^|scale| fits in BigInteger's 2^31-1 bit range: floor((2^31 - 1) / log2(10)). */
+    private static final int MAX_REPRESENTABLE_DECIMAL_SCALE = 646_456_992;
     private static final int DOUBLE_Q_MIN = -1074;
     private static final long DOUBLE_C_MIN = 1L << 52;
     private static final int SCHUBFACH_K_MIN = -324;
@@ -223,7 +225,7 @@ final class NumberEncoder {
         writeDecimalLong(buf, neg ? -sig : sig, -k);
     }
 
-    static void writeBigDecimal(ByteBuf buf, BigDecimal bd) {
+    static void writeBigDecimal(ByteBuf buf, BigDecimal bd, int maxScale) {
         if (bd.signum() == 0) {
             writeInteger(buf, 0L);
             return;
@@ -236,6 +238,15 @@ final class NumberEncoder {
                     "BigDecimal scale out of representable range for canonical serialization: " + bd.scale(), e);
         }
         int scale = stripped.scale();
+        long absScale = Math.abs((long) scale);
+        if (absScale > MAX_REPRESENTABLE_DECIMAL_SCALE) {
+            throw new IllegalArgumentException(
+                    "BigDecimal scale out of representable range for canonical serialization: " + scale);
+        }
+        if (absScale > maxScale) {
+            throw new IllegalArgumentException(
+                    "BigDecimal scale exceeds maximum allowed (" + maxScale + "): " + scale);
+        }
         BigInteger unscaled = stripped.unscaledValue();
         if (unscaled.bitLength() < 64) {
             writeDecimalLong(buf, unscaled.longValue(), scale);
@@ -282,15 +293,12 @@ final class NumberEncoder {
             return;
         }
         if (scale < 0) {
-            long shift = -(long) scale;
+            int shift = -scale;
             if (shift < POW10_LONG.length && unscaled != Long.MIN_VALUE
-                    && Math.abs(unscaled) <= MAX_LONG_FOR_POW10[(int) shift]) {
-                writeInteger(buf, unscaled * POW10_LONG[(int) shift]);
-            } else if (shift <= Integer.MAX_VALUE) {
-                writeBigInteger(buf, BigInteger.valueOf(unscaled).multiply(BigInteger.TEN.pow((int) shift)));
+                    && Math.abs(unscaled) <= MAX_LONG_FOR_POW10[shift]) {
+                writeInteger(buf, unscaled * POW10_LONG[shift]);
             } else {
-                throw new IllegalArgumentException(
-                        "BigDecimal scale out of representable range for canonical serialization: " + scale);
+                writeBigInteger(buf, BigInteger.valueOf(unscaled).multiply(BigInteger.TEN.pow(shift)));
             }
             return;
         }
@@ -341,12 +349,7 @@ final class NumberEncoder {
             return;
         }
         if (scale < 0) {
-            long shift = -(long) scale;
-            if (shift > Integer.MAX_VALUE) {
-                throw new IllegalArgumentException(
-                        "BigDecimal scale out of representable range for canonical serialization: " + scale);
-            }
-            writeBigInteger(buf, unscaled.multiply(BigInteger.TEN.pow((int) shift)));
+            writeBigInteger(buf, unscaled.multiply(BigInteger.TEN.pow(-scale)));
             return;
         }
 

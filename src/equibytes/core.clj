@@ -17,12 +17,22 @@
                    (str ":encoders must be a map of Class -> fn, got: "
                         (.getName (class encoders)))))))
 
+(defn- parse-max-bigdecimal-scale
+  ^long [v]
+  (cond
+    (nil? v) SerializerOptions/DEFAULT_MAX_BIGDECIMAL_SCALE
+    (and (integer? v) (<= 0 v Integer/MAX_VALUE)) (long v)
+    :else (throw (IllegalArgumentException.
+                   (str ":max-bigdecimal-scale must be a non-negative 32-bit integer, got: "
+                        (pr-str v))))))
+
 (defn- validate-options-map
   ^Map [opts]
   (doseq [k (keys opts)]
-    (when-not (or (= k :include-meta?) (= k :encoders))
+    (when-not (or (= k :include-meta?) (= k :encoders) (= k :max-bigdecimal-scale))
       (throw (IllegalArgumentException.
-               (str "Unknown option key (expected :include-meta? or :encoders): " (pr-str k))))))
+               (str "Unknown option key (expected :include-meta?, :encoders, or :max-bigdecimal-scale): "
+                    (pr-str k))))))
   (normalize-encoders (:encoders opts)))
 
 (defn options
@@ -34,6 +44,10 @@
   `opts` may be `nil`, an existing `SerializerOptions` instance, or a map with:
   - `:include-meta?` (boolean, default `false`): when true, non-nil metadata on
     `IObj` values is recursively included in the canonical byte output.
+  - `:max-bigdecimal-scale` (non-negative 32-bit integer, default `100000`):
+    maximum allowed `|scale|` (after stripping trailing zeros) when expanding a
+    non-zero `BigDecimal` into its canonical rational form. Larger scales throw
+    `IllegalArgumentException` rather than allocating huge `BigInteger`s.
   - `:encoders` (map of `Class` -> `(fn [x] canonical-value)`): custom value
     projections checked in exact-class -> superclass -> interface order. Each
     encoded value is tagged with the matched class/interface name so custom
@@ -47,9 +61,11 @@
   (cond
     (nil? opts) SerializerOptions/DEFAULT
     (instance? SerializerOptions opts) opts
-    (map? opts) (let [encoders (validate-options-map opts)]
+    (map? opts) (let [encoders (validate-options-map opts)
+                      max-scale (parse-max-bigdecimal-scale (:max-bigdecimal-scale opts))]
                   (SerializerOptions/compile (boolean (:include-meta? opts))
-                                             encoders))
+                                             encoders
+                                             (int max-scale)))
     :else (throw (IllegalArgumentException.
                    (str "Unsupported options (expected map, nil, or equibytes.core/options): "
                         (.getName (class opts)))))))
@@ -59,9 +75,11 @@
   (cond
     (nil? opts) SerializerOptions/DEFAULT
     (instance? SerializerOptions opts) opts
-    (map? opts) (let [encoders (validate-options-map opts)]
+    (map? opts) (let [encoders (validate-options-map opts)
+                      max-scale (parse-max-bigdecimal-scale (:max-bigdecimal-scale opts))]
                   (SerializerOptions/ephemeral (boolean (:include-meta? opts))
-                                               encoders))
+                                               encoders
+                                               (int max-scale)))
     :else (throw (IllegalArgumentException.
                    (str "Unsupported options (expected map, nil, or equibytes.core/options): "
                         (.getName (class opts)))))))

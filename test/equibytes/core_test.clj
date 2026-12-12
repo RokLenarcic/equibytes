@@ -808,12 +808,20 @@
   (testing "invalid options, encoder configs, and cyclic/self-returning encoders fail clearly"
     (is (identical? (eb/options nil) (eb/options {})))
     (is (identical? (eb/options nil) (eb/options {:encoders {}})))
+    (is (identical? (eb/options nil) (eb/options {:max-bigdecimal-scale nil})))
+    (is (identical? (eb/options nil) (eb/options {:max-bigdecimal-scale 100000})))
     (let [compiled (eb/options {:include-meta? true})]
       (is (identical? compiled (eb/options compiled))))
 
     (are [expr] (thrown? IllegalArgumentException (expr))
       #(eb/options :not-a-map)
       #(eb/options {:include-meta true})
+      #(eb/options {:max-bigdecimal-scale -1})
+      #(eb/options {:max-bigdecimal-scale 1.5})
+      #(eb/options {:max-bigdecimal-scale "100"})
+      #(eb/options {:max-bigdecimal-scale (inc (long Integer/MAX_VALUE))})
+      #(equibytes.SerializerOptions/compile false nil -1)
+      #(equibytes.SerializerOptions/ephemeral false nil -1)
       #(eb/options {:encoders [:not-a-map]})
       #(eb/options {:encoders {nil identity}})
       #(eb/options {:encoders {:not-a-class identity}})
@@ -998,7 +1006,34 @@
         (BigDecimal. BigInteger/ONE Integer/MIN_VALUE)
         (BigDecimal. (BigInteger/valueOf -1) Integer/MIN_VALUE)
         (BigDecimal. BigInteger/TEN Integer/MIN_VALUE)
-        (BigDecimal. (.shiftLeft BigInteger/ONE 100) Integer/MIN_VALUE)))))
+        (BigDecimal. (.shiftLeft BigInteger/ONE 100) Integer/MIN_VALUE)
+        (BigDecimal. BigInteger/ONE Integer/MAX_VALUE)
+        (BigDecimal. BigInteger/ONE 100001)
+        (BigDecimal. BigInteger/ONE -100001)))
+
+    (testing ":max-bigdecimal-scale option controls BigDecimal scale limit"
+      (let [zero-opts (eb/options {:max-bigdecimal-scale 0})
+            scale5-opts (eb/options {:max-bigdecimal-scale 5})
+            max-opts (eb/options {:max-bigdecimal-scale Integer/MAX_VALUE})]
+        (are [a b opts] (bytes= a b opts)
+          (BigDecimal. BigInteger/ZERO Integer/MAX_VALUE) 0 zero-opts
+          (BigDecimal. BigInteger/ZERO Integer/MIN_VALUE) 0 zero-opts
+          1.0000M 1 zero-opts
+          1e-5M 1/100000 scale5-opts
+          1e5M 100000 scale5-opts
+          1e-5M 1/100000 {:max-bigdecimal-scale 5}
+          (BigDecimal. BigInteger/ONE 100001) (BigDecimal. BigInteger/ONE 100001) {:max-bigdecimal-scale 100001}
+          (BigDecimal. BigInteger/ONE -100001) (BigDecimal. BigInteger/ONE -100001) {:max-bigdecimal-scale 100001})
+        (are [v opts] (thrown? IllegalArgumentException (eb/serialize v opts))
+          0.1M zero-opts
+          1e1M zero-opts
+          1e-6M scale5-opts
+          1e6M scale5-opts
+          1e-6M {:max-bigdecimal-scale 5}
+          (BigDecimal. BigInteger/ONE Integer/MAX_VALUE) max-opts
+          (BigDecimal. BigInteger/ONE Integer/MIN_VALUE) max-opts
+          (BigDecimal. BigInteger/ONE 700000000) max-opts
+          (BigDecimal. BigInteger/ONE -700000000) max-opts)))))
 
 (deftest golden-wire-format-test
   (let [hex (fn [^bytes bs]

@@ -53,6 +53,11 @@ produce identical byte representations—for example, `[1 2]` and `'(1 2)`,
   canonicalized via a built-in Schubfach (shortest round-trip decimal) encoder
   matching JDK 19+ (`Double.toString` / JDK-4511638) before reduction to a
   rational $p/q$, so canonical bytes are identical across JDK 11+ JVMs.
+- **`BigDecimal` scale limit:** Non-zero `BigDecimal` values are expanded to
+  reduced rationals; by default, stripped scales with `|scale| > 100000` throw
+  `IllegalArgumentException` to prevent huge `BigInteger` allocations from
+  compact exponential literals. Override with `:max-bigdecimal-scale` in `opts`
+  or `equibytes.core/options`.
 - **Custom encoders:** Custom `:encoders` are intended for domain types
   (`deftype`s, Java classes, user interfaces, custom `Map$Entry` subtypes, etc.).
   Registering encoders for primitives, arrays, `IMeta` types, dates, built-in
