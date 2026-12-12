@@ -4,7 +4,8 @@
                  :fn javac
                  :ensure "target/classes"}
 
- :aliases {:build {:deps {io.github.clojure/tools.build {:mvn/version "0.10.14"}}
+ :aliases {:build {:deps {io.github.clojure/tools.build {:mvn/version "0.10.14"}
+                          slipset/deps-deploy {:mvn/version "0.2.5"}}
                    :ns-default build}
            :coverage {:extra-deps {org.jacoco/org.jacoco.agent$runtime {:mvn/version "0.8.16"}
                                    org.jacoco/org.jacoco.cli$nodeps {:mvn/version "0.8.16"}}}

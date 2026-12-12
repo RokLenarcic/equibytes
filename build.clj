@@ -147,7 +147,8 @@
   (let [ver (or (:version opts) (version))
         basis (b/create-basis {:project "deps.edn"})
         jar-class-dir (str target-dir "/jar-classes")
-        jar-file (format "%s/%s-%s.jar" target-dir (name lib) ver)]
+        jar-file (format "%s/%s-%s.jar" target-dir (name lib) ver)
+        pom-file (str jar-class-dir "/META-INF/maven/" lib "/pom.xml")]
     (b/delete {:path jar-class-dir})
     (b/copy-dir {:src-dirs [class-dir "src"]
                  :target-dir jar-class-dir})
@@ -169,7 +170,8 @@
                                [:url "https://opensource.org/license/mit"]]]]})
     (b/jar {:class-dir jar-class-dir
             :jar-file jar-file})
-    (assoc opts :version ver :jar-file jar-file)))
+    (println "Built JAR:" jar-file)
+    (assoc opts :version ver :jar-file jar-file :pom-file pom-file)))
 
 (defn ci
   "Run the tests and build the JAR."
@@ -178,3 +180,10 @@
       clean
       test
       jar))
+
+(defn deploy
+  "Build the library JAR and publish it to Clojars."
+  [opts]
+  (let [{:keys [jar-file pom-file]} (jar opts)]
+    ((requiring-resolve 'deps-deploy.deps-deploy/deploy)
+     {:installer :remote :artifact jar-file :pom-file pom-file})))

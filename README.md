@@ -2,6 +2,8 @@
 
 **Same contents to same bytes.**
 
+[![Clojars Project](https://img.shields.io/clojars/v/org.clojars.roklenarcic/equibytes.svg)](https://clojars.org/org.clojars.roklenarcic/equibytes)
+
 Equibytes turns Clojure data structures into deterministic, collision-resistant
 bytes for hashing, cache keys, content addressing, deduplication, and payload
 signing. It is a zero-dependency, high-performance canonical byte serializer
@@ -140,11 +142,15 @@ clojure -T:build javac     # Compile Java sources into target/classes
 clojure -T:build test      # Compile Java sources and run tests
 clojure -T:build coverage  # Run tests with JaCoCo Java coverage (HTML/XML/CSV in target/coverage)
 clojure -X:test            # Run tests (expects compiled target/classes)
-clojure -T:build ci        # Run tests and build equibytes-0.1.<commit-count>.jar
+clojure -T:build ci        # Run tests and build target/equibytes-0.1.<commit-count>.jar
 ```
 
 The build version is derived from the number of commits reachable from `HEAD`,
 so building the JAR requires Git metadata to be available.
+
+To build and publish the JAR to Clojars, set `CLOJARS_USERNAME` to your Clojars
+username and `CLOJARS_PASSWORD` to your deploy token, then run
+`clj -T:build deploy`.
 
 ## Benchmarks
 
